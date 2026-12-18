@@ -1,0 +1,27 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.1
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: uv-lock-check
+        name: uv lockfile up to date
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pyright
+        name: pyright
+        entry: pyright
+        language: python
+        additional_dependencies: [pyright>=1.1.411]
+        pass_filenames: false
+      - id: ast-grep
+        name: ast-grep
+        entry: ast-grep scan
+        language: python
+        additional_dependencies: [ast-grep-cli>=0.44.1]
+        pass_filenames: false

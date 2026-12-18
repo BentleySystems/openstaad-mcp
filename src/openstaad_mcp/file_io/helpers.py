@@ -17,7 +17,6 @@ from fastmcp.server.context import Context
 
 from openstaad_mcp.file_io.path_validator import FileIOError, parse_roots_to_dirs, validate_io_path
 from openstaad_mcp.file_io.readers import BaseReader, CSVReader, XLSXReader
-from openstaad_mcp.file_io.validation import validate_return_value
 from openstaad_mcp.file_io.writers import BaseWriter, CSVWriter, XLSXWriter
 
 logger = logging.getLogger(__name__)
@@ -68,9 +67,8 @@ def read_input_file(
 
 
 def write_output_file(path: str, data: Any, allowed_dirs: list[Path], *, overwrite: bool = False) -> dict[str, Any]:
-    """Validate path, validate return value, write atomically, return summary."""
+    """Validate path, then let the writer validate the return value, write atomically and return a summary."""
     resolved = validate_io_path(path, allowed_dirs, mode="write")
-    validate_return_value(resolved, data)
     writer = _get_writer(resolved)
     return writer.write(data, overwrite=overwrite)
 

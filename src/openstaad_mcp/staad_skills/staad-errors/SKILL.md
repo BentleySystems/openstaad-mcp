@@ -1,6 +1,6 @@
 ﻿---
 name: staad-errors
-description: 'Use when handling errors from OpenSTAAD operations, interpreting negative return codes, or writing robust error-handling patterns. Covers: execute_code reports uncaught exceptions automatically (no try/except needed just to report), the three return contracts (raises / silent bool / raw negative int), the code-to-exception dispatcher and its unmapped-code gap, common error code groups (general, file, node, beam, plate, solid, property, spring, group, load, results, export), when to use try/except for control flow (loop-skip, fallback), checking getter return values. NOTE: In the MCP sandbox import is blocked — catch generic Exception, not typed oserrors classes.'
+description: 'Use when handling OpenSTAAD errors, negative return codes, or error-handling patterns. Covers the three return contracts (raises / silent bool / negative int), error code groups, and when try/except is worth it (execute_code already reports uncaught errors). Imports are blocked: catch generic Exception.'
 ---
 
 # STAAD.Pro Error Handling

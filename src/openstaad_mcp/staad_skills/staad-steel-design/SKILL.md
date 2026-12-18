@@ -1,6 +1,6 @@
 ﻿---
 name: staad-steel-design
-description: 'Use when performing steel member design, code checking, computing utilization ratios, optimizing sections, or verifying member capacity against a design code. Covers: AISC 360-16 (code 1067), AISC 360-05 (code 1045), Eurocode 3 (code 1220), IS 800 (code 1032), CreateDesignBrief, AssignDesignCommand (CHECK CODE, SELECT, TAKE OFF), AssignDesignParameter (BEAM, KY, KZ, CB, FYLD, DMAX, DMIN, TRACK), AssignDesignGroup, AnalyzeEx (use instead of AnalyzeModel for design), GetMemberSteelDesignResults (returns tuple with status/ratio/clause/section), GetMemberSteelDesignRatio, GetMemberSteelDesignMaxFailureRatio, multi-block results. Requires staad-core.'
+description: 'Use when performing steel member design, code checking, utilization ratios, section optimization, or capacity checks (AISC 360, Eurocode 3, IS 800). Covers design briefs, design commands and parameters, design groups, running AnalyzeEx instead of AnalyzeModel, and reading design results. Requires staad-core.'
 ---
 
 # STAAD.Pro Steel Design
@@ -118,7 +118,7 @@ for sid in list(prop.GetSectionPropertyList()):
 ```
 
 ## Example
-See [aisc360-design.py](./scripts/aisc360-design.py) for a complete working example.
+See [aisc360-design.py](./references/aisc360-design.py) for a complete working example.
 
 ## Gotchas
 - Use `AnalyzeEx(1, 0, 1)` not AnalyzeModel — only `AnalyzeEx` triggers design

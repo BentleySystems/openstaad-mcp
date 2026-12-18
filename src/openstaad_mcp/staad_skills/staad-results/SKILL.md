@@ -1,6 +1,6 @@
 ﻿---
 name: staad-results
-description: 'Use when fetching analysis output: member end forces, bending moments, shear forces, axial forces, node displacements, support reactions, plate center/corner stresses, solid stresses, modal frequencies, buckling factors, time-history responses, steel design ratios. Covers: AreResultsAvailable (always check first), GetPrimaryLoadCaseNumbers (returns tuple — wrap in list()), GetMemberEndForces, GetMinMaxBendingMoment (dir is string not int), GetMinMaxShearForce, GetMinMaxAxialForce, GetNodeDisplacements, GetSupportReactions, GetAllPlateCenterStressesAndMoments, GetAllSolidNormalStresses, GetNoOfModesExtracted, GetModeFrequency, GetBucklingFactor, GetTimeHistoryResponse, GetMemberSteelDesignResults; all results are returned in base units — use GetOutputUnitFor* as the conversion target when displaying values to the user. Requires staad-core and staad-analysis.'
+description: 'Use when fetching analysis output: member forces and moments, node displacements, support reactions, plate/solid stresses, modal frequencies, buckling factors, time-history responses, steel design ratios. Check AreResultsAvailable first; results come in base units. Requires staad-core and staad-analysis.'
 ---
 
 # STAAD.Pro Analysis Results
@@ -12,7 +12,7 @@ description: 'Use when fetching analysis output: member end forces, bending mome
 ### Always Check First
 - `out.AreResultsAvailable()` → `True` if results exist; `False` if analysis has not run
 - If `False`, run analysis before querying any results (see staad-analysis skill)
-- If the preceding `AnalyzeEx` returned status `4` (errors) or `-1` (terminated), do NOT call any `Output` getter yet — querying results from a failed run has been observed to raise a misleading `COMError: Memory is locked.` instead of a clear failure message. Check the status code and `AreResultsAvailable()` first, then read `staad.GetAnalysisErrorMessages()` for the real cause — see staad-analysis → [check-analysis-results.py](../staad-analysis/scripts/check-analysis-results.py)
+- If the preceding `AnalyzeEx` returned status `4` (errors) or `-1` (terminated), do NOT call any `Output` getter yet — querying results from a failed run has been observed to raise a misleading `COMError: Memory is locked.` instead of a clear failure message. Check the status code and `AreResultsAvailable()` first, then read `staad.GetAnalysisErrorMessages()` for the real cause — see staad-analysis → [check-analysis-results.py](../staad-analysis/references/check-analysis-results.py)
 
 ### Load Cases
 - `load.GetPrimaryLoadCaseNumbers()` → returns a **tuple** — always wrap in `list()` before indexing
@@ -243,7 +243,7 @@ out.GetBasePressures(lc, nodeList)
 ```
 
 ## Example
-See [fetch-forces.py](./scripts/fetch-forces.py) for a complete working example.
+See [fetch-forces.py](./references/fetch-forces.py) for a complete working example.
 
 ## Gotchas
 - `GetMinMaxShearForce`/`GetMinMaxBendingMoment` `dir` argument is a **string**, not an integer — `'FY'`/`'FZ'` for shear, `'MY'`/`'MZ'` for moment

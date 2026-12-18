@@ -1,6 +1,6 @@
 ﻿---
 name: staad-reports
-description: 'Use when creating custom reports and tables in STAAD.Pro for output documentation, result summaries, or formatted data export. Covers: CreateReport, AddTable, SetCellValue, GetCellValue, SetColumnHeader, SetColumnUnitString, SetCellTextBold/Italic/Underline, SetCellTextColor, SetCellTextSize, SetCellTextHorzAlignment, SaveReport, SaveTable, DeleteReport, DeleteTable, ResizeTable. Requires staad-core.'
+description: 'Use when creating custom reports and tables in STAAD.Pro for documentation, result summaries, or formatted export: create reports and tables, set cell values, column headers, units, and text formatting, then save, resize, or delete them. Requires staad-core.'
 ---
 
 # STAAD.Pro Reports & Tables
@@ -71,7 +71,7 @@ table.SaveReportAll()                   # save all reports
 ```
 
 ## Example
-See [create-force-report.py](./scripts/create-force-report.py)
+See [create-force-report.py](./references/create-force-report.py)
 
 ## Gotchas
 - Row and column indices start from 1, not 0

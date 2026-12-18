@@ -59,6 +59,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Directories the openSTAAD server can access (for MCP clients that don't support roots; space separated list)",
     )
+    parser.add_argument(
+        "--no-skill-tools",
+        action="store_true",
+        help="Don't expose discover_api/read_skills (for clients that load the bundled skills natively, e.g. agent plugins)",
+    )
 
     # ── HTTP-only options ─────────────────────────────────────────
     parser.add_argument(
@@ -108,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.transport == "stdio":
         # Run FastMCP server in the main thread, the COM thread will be started by the lifespan.
-        mcp = create_mcp_server(allowed_dirs)
+        mcp = create_mcp_server(allowed_dirs, include_skill_tools=not args.no_skill_tools)
         try:
             mcp.run(transport="stdio", show_banner=False)
         except KeyboardInterrupt:
@@ -128,7 +133,9 @@ def main(argv: list[str] | None = None) -> None:
                 required_scopes=["read:data"],
             )
         }
-        mcp = create_mcp_server(allowed_dirs, fastmcp_kwargs=fastmcp_kwargs)
+        mcp = create_mcp_server(
+            allowed_dirs, fastmcp_kwargs=fastmcp_kwargs, include_skill_tools=not args.no_skill_tools
+        )
         try:
             mcp.run(
                 transport="http",

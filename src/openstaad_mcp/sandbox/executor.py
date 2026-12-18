@@ -21,15 +21,22 @@ import json
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, NoReturn
 
 from openstaad_mcp.sandbox.ast import capture_last_expr, validate_code
 from openstaad_mcp.sandbox.com_proxy import COMProxy
 from openstaad_mcp.sandbox.const import ALLOWED_BUILTINS, ALLOWED_MODULE_ATTRS
 from openstaad_mcp.sandbox.module_proxy import ModuleProxy
 from openstaad_mcp.sandbox.stdio_helpers import LimitedStringIO, sanitize_output, sanitize_traceback
+
+
+def _reject_non_json_value(value: Any) -> NoReturn:
+    # The default encoder reads __class__, which sandbox proxies intentionally block.
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 @dataclass
@@ -85,6 +92,7 @@ class Executor:
         staad_object: Any,
         *,
         input_data: Any = None,
+        allowed_dirs: Sequence[Path] = (),
     ) -> ExecutionResult:
         """Validate and execute *code* in the sandbox.
 
@@ -97,6 +105,9 @@ class Executor:
         input_data:
             Optional pre-parsed data injected as ``input_data``
             in the sandbox globals.  ``None`` when no input file is provided.
+        allowed_dirs:
+            Directories that file paths passed to OpenSTAAD methods must stay inside.
+            Resolved per request (MCP roots can change); when empty, every path is rejected.
 
         Returns
         -------
@@ -116,7 +127,7 @@ class Executor:
         # ── 3. Build restricted globals ──────────────────────────────
         sandbox_globals: dict[str, Any] = {"__builtins__": self.safe_builtins.copy()}
         sandbox_globals.update(self.injected_modules)
-        sandbox_globals["staad"] = COMProxy(staad_object)
+        sandbox_globals["staad"] = COMProxy(staad_object, allowed_dirs)
         sandbox_globals["input_data"] = deepcopy(input_data)
 
         # ── 4. Execute with stdout/stderr capture ───────────────────
@@ -167,7 +178,7 @@ class Executor:
 
         # Attempt JSON-safe serialisation; fall back to repr.
         try:
-            json.dumps(result_value)
+            json.dumps(result_value, default=_reject_non_json_value)
         except (TypeError, ValueError):
             result_value = repr(result_value)
 

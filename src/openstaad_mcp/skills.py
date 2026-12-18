@@ -117,8 +117,12 @@ class SkillsManager:
         if len(parts) == 1:
             return skill_dir / "SKILL.md"
 
-        # Reference sub-path
-        ref_path = Path("/".join(parts[1:]))
+        # A skill reference uses relative, slash-separated syntax on every platform.
+        reference = "/".join(parts[1:])
+        if not reference or reference.startswith("/") or any(c in reference for c in "\\:\x00"):
+            raise ValueError("Error: Invalid skill path.")
+
+        ref_path = Path(reference)
         if not ref_path.suffix:
             ref_path = ref_path.with_suffix(".md")
         ref_file = skill_dir / ref_path
@@ -130,9 +134,10 @@ class SkillsManager:
             raise ValueError("Error: Invalid skill path.") from e
 
         if not ref_file.is_file():
+            available = ", ".join(p.as_posix() for p in entry.references) or "none"
             raise ValueError(
                 f"Error: Reference '{html.escape(str(ref_path))}' not found in skill '{html.escape(skill_name)}'.\n"
-                f"Available references: {', '.join(str(p) for p in entry.references) if entry.references else 'none'}"
+                f"Available references: {available}"
             )
         return ref_file
 

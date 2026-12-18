@@ -2,6 +2,12 @@
 
 ## Country Codes (CreateBeamPropertyFromTable)
 
+These integer codes identify the **legacy country section tables** — the databases STAAD.Pro's UI lists
+with a "Legacy" suffix (e.g. code 1 = "American Legacy", code 10 = "Indian Legacy"; confirmed live
+2026-12-04: `GetShapeCode(1, "HSST22X22X0.875")` resolves an American Legacy section). When a user names a
+"… Legacy" database, use the matching code below with the legacy `Create*PropertyFromTable*` functions —
+never pass the label as a standard-database (`.DB3`) name string.
+
 | Code | Country       |
 | ---- | ------------- |
 | 1    | American      |
@@ -132,31 +138,62 @@ The `dof_values` and `spring_constant_values` lists have 6 elements:
 | 3     | Aluminum      |
 | 4     | Timber        |
 
-## Section Property Type Numbers (GetBeamSectionPropertyTypeNo)
+## Section Property Type Numbers (GetBeamSectionPropertyTypeNo, GetSectionPropertyType, GetSectionPropertyValuesEx, GetBeamSectionPropertyValuesEx)
 
-| Section Type | Value | Section Type | Value |
-| ------------ | ----- | ------------- | ----- |
-| BEAM ST | 610 | HSS RECTANGLE | 654 |
-| BEAM D | 616 | HSS ROUND | 655 |
-| BEAM TC | 613 | CASTEL ST | 656 |
-| BEAM BC | 614 | TUBE ST | 650 |
-| BEAM TB | 615 | TEE ST | 620 |
-| BEAM T | 611 | PLATE STRIP | 666 |
-| BEAM CM | 612 | ANGLE COLD ST | 644 |
-| CHANNEL ST | 630 | ANGLE COLD ST WITH LIPS | 645 |
-| CHANNEL D | 631 | CHANNEL COLD ST | 634 |
-| CHANNEL FR | 633 | CHANNEL COLD ST WITH LIPS | 635 |
-| ANGLE ST | 640 | ZEE COLD ST | 662 |
-| ANGLE LD | 642 | ZEE COLD ST WITH LIPS | 663 |
-| ANGLE SD | 643 | HAT COLD ST | 664 |
-| ANGLE RA | 641 | TAPER | 680 |
-| ANGLE SA | 646 | TAPERED TUBE | 675 |
-| PIPE ST | 660 | PRISMATIC CIRCLE | 671 |
-| PRISMATIC RECT | 672 | PRISMATIC TRAP | 674 |
-| PRISMATIC TEE | 673 | PRISMATIC GENERAL | 676 |
-| SOLID ROUND | 668 | UPT PRISMATIC | 699 |
-| UPT GENERAL | 697 | UPT WIDE FLANGE | 690 |
-| UPT CHANNEL | 691 | UPT ANGLE | 692 |
-| UPT DOUBLE ANGLE | 693 | UPT TEE | 694 |
-| UPT PIPE | 695 | UPT TUBE | 696 |
-| UPT ISECTION | 698 | | |
+| Section Type | Value | Parameters (`*ValuesEx` list order) |
+| ------------ | ----- | ----------------------------------- |
+| BEAM ST | 610 | Ax D Bf Tf Tw Iz Iy Ix |
+| BEAM T | 611 | Ax D Bf Tf Tw Iz Iy Ix |
+| BEAM CM | 612 | Ax D Bf Tf Tw Iz Iy Ix CT FC CW CD |
+| BEAM TC | 613 | Ax D Bf Tf Tw Iz Iy Ix WP TH |
+| BEAM BC | 614 | Ax D Bf Tf Tw Iz Iy Ix WP TH |
+| BEAM TB | 615 | Ax D Bf Tf Tw Iz Iy Ix WP TH BW BT |
+| BEAM D | 616 | D Bf Tf Tw Iz Iy Ix SP |
+| TEE ST | 620 | Ax D Bf Tf Tw Iz Iy Ix |
+| CHANNEL ST | 630 | Ax D Bf Tf Tw Iz Iy Ix |
+| CHANNEL D | 631 | Ax D Bf Tf Tw Iz Iy Ix SP |
+| CHANNEL FR | 633 | Ax D Bf Tf Tw Iz Iy Ix FR |
+| CHANNEL COLD ST | 634 | Ax D Bf T R Iz Iy Ix Ay Az |
+| CHANNEL COLD ST WITH LIPS | 635 | Ax D Bf T R Iz Iy Ix LIP Ay Az |
+| ANGLE ST | 640 | Ax D B T Iz Iy Ix |
+| ANGLE RA | 641 | Ax D B T Iz Iy Ix |
+| ANGLE LD | 642 | Ax D B T Iz Iy Ix LD |
+| ANGLE SD | 643 | Ax D B T Iz Iy Ix SD |
+| ANGLE COLD ST | 644 | Ax D B T Iz Iy Ix R Ay Az |
+| ANGLE COLD ST WITH LIPS | 645 | Ax D B T Iz Iy Ix R LIP Ay Az |
+| ANGLE SA | 646 | Ax D B T Iz Iy Ix |
+| TUBE ST | 650 | Ax D B T Iz Iy Ix |
+| HSS RECTANGLE | 654 | Ax D B T Iz Iy Ix |
+| HSS ROUND | 655 | Ax OD Tw Iz Iy Ix |
+| CASTEL ST | 656 | Ax D Bf Tf Tw Iz Iy Ix |
+| PIPE ST | 660 | Ax OD Tw Iz Iy Ix |
+| ZEE COLD ST | 662 | Ax D B T R Iz Iy Ix Ay Az |
+| ZEE COLD ST WITH LIPS | 663 | Ax D B T LIP LIP_Angle R Iz Iy Ix Ay Az |
+| HAT COLD ST | 664 | Ax D B T BOT_F R Iz Iy Ix Ay Az |
+| PLATE STRIP | 666 | Ax D B Iz Iy Ix |
+| SOLID ROUND | 668 | Ax OD Tw Iz Iy Ix Z |
+| PRISMATIC CIRCLE | 671 | Ax Iz Iy Ix YD |
+| PRISMATIC RECT | 672 | Ax Iz Iy Ix YD ZD |
+| PRISMATIC TEE | 673 | Ax Iz Iy Ix YD ZD YB ZB |
+| PRISMATIC TRAP | 674 | Ax Iz Iy Ix YD ZD ZB |
+| TAPERED TUBE | 675 | Ax Iz Iy Ix D1 D2 TH SECTION_TYPE (1–6 = Round…Square, 1-based unlike CreateTaperedTubeProperty's 0–5) |
+| PRISMATIC GENERAL | 676 | Ax Ay Az Ix Iy Iz YD ZD YB ZB |
+| TAPER | 680 | F1 F2 F3 F4 F5 F6 F7 |
+| UPT WIDE FLANGE | 690 | Ax D Tw Wf Tf Iz Iy Ix Ay Az Wf1 Tf1 |
+| UPT CHANNEL | 691 | Ax D Tw Wf Tf Iz Iy Ix Cz Ay Az |
+| UPT ANGLE | 692 | Ax D Wf Tf R Ay Az Iz Iy Ix |
+| UPT DOUBLE ANGLE | 693 | Ax D Wf Tf SP Iz Iy Ix Cy Ay Az |
+| UPT TEE | 694 | Ax D Wf Tf Tw Iz Iy Ix Cy Ay Az |
+| UPT PIPE | 695 | Ax OD ID Ay Az Iz Iy Ix |
+| UPT TUBE | 696 | Ax D Wf Tf Iz Iy Ix Ay Az |
+| UPT GENERAL | 697 | Ax D Td B Tb Iz Iy Ix Sz Sy Ay Az Pz Py Hss Dee |
+| UPT ISECTION | 698 | Dww Tww Dww1 Bff Tff Bff1 Tff1 Ayf Azf Xif |
+| UPT PRISMATIC | 699 | Ax Iz Iy Ix Ay Az YD ZD |
+| UPT PIPE CM | 704 | Ax OD ID Ay Az Iz Iy Ix |
+| UPT TUBE CM | 705 | Ax D Wf Tf Iz Iy Ix Ay Az |
+| HSS ROUND CM | 719 | Ax OD Tw Iz Iy Ix |
+| PIPE CM | 720 | Ax OD Tw Iz Iy Ix |
+| PIPE DEFINE CM | 721 | Ax OD Tw Iz Iy Ix |
+| HSS RECTANGLE CM | 722 | Ax D B T Iz Iy Ix |
+| TUBE CM | 723 | Ax D B T Iz Iy Ix |
+| TUBE DEFINE CM | 724 | Ax D B T Iz Iy Ix |

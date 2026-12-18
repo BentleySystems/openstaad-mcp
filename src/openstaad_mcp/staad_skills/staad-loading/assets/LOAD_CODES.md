@@ -103,6 +103,17 @@
 | 1 | Y |
 | 2 | Z |
 
+## Seismic Reference Load Direction Codes (AddSeismicDefReferenceLoad)
+
+A **different numbering** from `AddSeismicLoad` above — the openstaadpy wrapper raises `ValueError`
+for anything outside 4-6:
+
+| Value | Direction |
+|-------|-----------|
+| 4 | Global X |
+| 5 | Global Y |
+| 6 | Global Z |
+
 ## Response Spectrum Codes (AddResponseSpectrumLoad)
 
 ### rsaCode (seismic code)
@@ -204,6 +215,7 @@ Loads" for usage notes and gotchas.
 | 10 | Mex: CFE-1993 | 23 | Chinese: GB50011-2010 |
 | 11 | Mex: NTC-1987 | 24 | Turkish |
 | 12 | Indian: IS 1893-2016 | 25 | Canadian: NRC-2020 |
+| | | 26 | IBC 2024 |
 
 ## Seismic Type Codes (AddSeismicDefMemberWeight)
 
@@ -225,6 +237,7 @@ Loads" for usage notes and gotchas.
 | 11 | IBC 2003 ASCE 7-02 | 24 | UBC 1985 |
 | 12 | IBC 2006/2009 ASCE 7-05 | 25 | UBC 1994 |
 | | | 26 | UBC 1997 |
+| | | 27 | IBC 2024 ASCE 7-22 |
 
 `0` = AUTO DETECT — matches the type to the currently active seismic definition automatically; prefer this
 over guessing a specific number.
@@ -264,6 +277,7 @@ entire member length.
 | Colombian: NSR 2010 | AA, AV, FA, FV, I, CT, PX, PZ, ALPHA |
 | IBC 2000 / 2003 | SDS, SD1, S1, I, RX, RZ, SCLASS, CT, PX, PZ |
 | IBC 2006 / 2012 / 2015 / 2018 | SS, S1, ZIP, I, RX, RZ, SCLASS, CTX, CTZ, PX, PZ, LAT, LONG, TL, FA, FV, XX, XZ (provide one of ZIP, or LAT+LONG, or SS+S1) |
+| IBC 2024 | SMS, SM1, S1, I, RX, RZ, SCL, CTX, CTZ, PX, PZ, TL, XX, XZ (note: `SCL`, not `SCLASS`, and `SMS`/`SM1` instead of `SS`/`SD1`) |
 | Indian: IS 1893-1984 | ZONE, K, I, B, PX, PZ |
 | Indian: IS 1893-2002/2005 | ZONE, RF, I, SS, ST, DM, PX, PZ, DT, GL, SA, DF, CS, AX, ES, CV, DV |
 | Indian: IS 1893-2016 | ZONE, RF, I, SS, ST, DM, PX, PZ, DT, GL, SA, DF, HT, DX, DZ |

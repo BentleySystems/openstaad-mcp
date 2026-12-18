@@ -1,6 +1,6 @@
 ﻿---
 name: staad-core
-description: "ALWAYS load first for any STAAD.Pro automation. Covers: Python sandbox (staad pre-injected — import blocked), sub-module access (Geometry, Property, Support, Load, Command, Output, Design), table output format for CSV/XLSX and chat (single header row, unit inside the header cell as `Name [unit]`, never a separate units row), units and axis check via execute_code, standard units convention — setters consume the current input unit setting and convert to base for storage, getters return fixed base units (exception: geometry always uses base units, ignores input unit setting); use GetInputUnitForLength/Force to discover the current unit instead of calling SetInputUnits; GetOutputUnitFor* is a separate UI-display-only subsystem, GetBaseUnit, IsZUp, SetSilentMode required before UpdateStructure/AnalyzeModel/AnalyzeEx/SaveModel/file operations, UpdateStructure semantics, application control (ShowApplication, GetApplicationVersion, Quit), job metadata (GetFullJobInfo, GetShortJobInfo, SetFullJobInfo, SetShortJobInfo). Do not auto-save."
+description: "ALWAYS load first for any STAAD.Pro automation. Covers the Python sandbox (pre-injected `staad`, imports blocked), sub-modules, units and axis conventions, table output format (`Name [unit]` headers), SetSilentMode before analysis/save/file operations, application control and job info. Do not auto-save."
 ---
 
 # STAAD.Pro Core — Sandbox & Model Setup
@@ -68,10 +68,7 @@ it keeps the column narrow without losing the unit:
 
 ### Discovery
 
-Before writing any script:
-
-1. Call `discover_api` → lists available skills and usage guidance
-2. Call `read_skills` with skill names → detailed instructions for that domain
+Before writing any script, load the domain skill(s) for the task (e.g. staad-geometry, staad-loading).
 
 Never guess or invent function names — only use names from the skill documentation.
 
@@ -196,6 +193,7 @@ The following functions are available but **path-validated** by the sandbox:
 **Path rules** (enforced automatically — violations raise an error):
 
 - The path **must be absolute** (e.g. `"C:\\Users\\me\\models\\bridge.std"`)
+- The path **must be inside the allowed directories** (MCP roots or `--allowed-dirs`; check them with `get_status`) — with none configured, the call is rejected
 - The file **must end with `.std`**
 - UNC paths (`\\\\server\\share\\...`) are **blocked**
 - Paths targeting protected OS directories (`Windows`, `Program Files`, `ProgramData`) are **blocked**

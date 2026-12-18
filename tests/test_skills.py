@@ -10,12 +10,17 @@ Tests for the skills discovery and loading module.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
+import yaml
 
 from openstaad_mcp.skills import (
     SkillsManager,
+    _default_skills_root,
     _extract_skill_description,
     _list_reference_files,
 )
@@ -249,10 +254,10 @@ class TestReadSkill:
         _make_skill(
             tmp_path,
             "geo",
-            references={"scripts/example.py": "print('Example script')"},
+            references={"references/example.py": "print('Example script')"},
         )
         mgr = SkillsManager(tmp_path)
-        result = mgr.read_skill("geo/scripts/example.py")
+        result = mgr.read_skill("geo/references/example.py")
         assert "print('Example script')" in result
 
     def test_unknown_skill_returns_error(self, tmp_path: Path) -> None:
@@ -279,7 +284,7 @@ class TestReadSkill:
         mgr = SkillsManager(tmp_path)
         result = mgr.read_skill("geo/assets/FAKE")
         assert "Error:" in result
-        assert "REAL.md" in result
+        assert "Available references: assets/REAL.md" in result
 
     def test_skill_dir_without_skill_md(self, tmp_path: Path) -> None:
         """A directory without SKILL.md is not indexed — treated as unknown."""
@@ -367,6 +372,14 @@ class TestReadSkillPathTraversalBlocked:
         mgr = SkillsManager(tmp_path)
         result = mgr.read_skill("./my-skill")
         assert "Error:" in result
+
+    @pytest.mark.parametrize("reference", [r"\\server\share\file", "/assets/file", "C:/file", r"assets\file"])
+    def test_invalid_reference_rejected_before_resolution(self, tmp_path: Path, reference: str) -> None:
+        _make_skill(tmp_path, "geo")
+        mgr = SkillsManager(tmp_path)
+        with patch.object(Path, "resolve", side_effect=AssertionError("Must not resolve an invalid reference")):
+            result = mgr.read_skill(f"geo/{reference}")
+        assert result == "Error: Invalid skill path."
 
     def test_valid_skill_still_works(self, tmp_path: Path) -> None:
         _make_skill(tmp_path, "geo", body="Geometry skill content")
@@ -465,12 +478,12 @@ class TestReadSkills:
             "design",
             references={
                 "assets/CODES.md": "Design codes reference",
-                "scripts/example.py": "print('Example script')",
+                "references/example.py": "print('Example script')",
             },
         )
         mgr = SkillsManager(tmp_path)
         md_result = mgr.read_skills(["design/assets/CODES"])
-        py_result = mgr.read_skills(["design/scripts/example.py"])
+        py_result = mgr.read_skills(["design/references/example.py"])
         assert "Design codes reference" in md_result
         assert "print('Example script')" in py_result
 
@@ -508,3 +521,39 @@ class TestRealSkills:
         overview = mgr.format_overview()
         for skill in skills.values():
             assert skill.name in overview
+
+
+# ── Agent Skills spec conformance (https://agentskills.io/specification) ──
+
+_SKILL_NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_ALLOWED_FRONTMATTER_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+_RELATIVE_LINK_RE = re.compile(r"\]\((?![a-z]+:|#)([^)#\s]+)")
+_BUNDLED_SKILL_DIRS = sorted(p for p in _default_skills_root().iterdir() if (p / "SKILL.md").is_file())
+
+
+def _read_frontmatter(skill_dir: Path) -> dict[str, Any]:
+    _, frontmatter, _ = (skill_dir / "SKILL.md").read_text(encoding="utf-8").lstrip("\ufeff").split("---", 2)
+    return yaml.safe_load(frontmatter)
+
+
+@pytest.mark.parametrize("skill_dir", _BUNDLED_SKILL_DIRS, ids=lambda p: p.name)
+class TestBundledSkillsSpecConformance:
+    """Bundled skills must load in any Agent Skills client, not only via ``read_skills``."""
+
+    def test_frontmatter_keys_are_allowed(self, skill_dir: Path) -> None:
+        assert set(_read_frontmatter(skill_dir)) <= _ALLOWED_FRONTMATTER_KEYS
+
+    def test_name_matches_directory_and_format(self, skill_dir: Path) -> None:
+        name = _read_frontmatter(skill_dir)["name"]
+        assert name == skill_dir.name
+        assert len(name) <= 64
+        assert _SKILL_NAME_RE.fullmatch(name)
+
+    def test_description_length(self, skill_dir: Path) -> None:
+        description = _read_frontmatter(skill_dir)["description"]
+        assert 1 <= len(description) <= 1024
+
+    def test_relative_links_resolve(self, skill_dir: Path) -> None:
+        text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        broken = [link for link in _RELATIVE_LINK_RE.findall(text) if not (skill_dir / link).is_file()]
+        assert not broken

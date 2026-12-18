@@ -36,11 +36,19 @@ jobs:
 
       - name: Ruff check
         if: matrix.python-version == '3.13'
-        run: uv run --no-sync ruff check src tests --output-format=github
+        run: uv run --no-sync ruff check . --output-format=github
 
       - name: Ruff format check
         if: matrix.python-version == '3.13'
-        run: uv run --no-sync ruff format --check src tests
+        run: uv run --no-sync ruff format --check .
+
+      - name: Pyright
+        if: matrix.python-version == '3.13'
+        run: uv run --no-sync pyright
+
+      - name: ast-grep scan
+        if: matrix.python-version == '3.13'
+        run: uv run --no-sync ast-grep scan
 
       - name: Run tests
         run: uv run --no-sync pytest

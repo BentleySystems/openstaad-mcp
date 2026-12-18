@@ -7,11 +7,14 @@ See LICENSE.md in the project root for license terms and full copyright notice.
 Tests for the sandboxed code executor.
 """
 
+import re
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
-from openstaad_mcp.sandbox.const import ALLOWED_BUILTIN_EXCEPTIONS
+from openstaad_mcp.sandbox.ast import validate_code
+from openstaad_mcp.sandbox.const import ALLOWED_BUILTIN_EXCEPTIONS, MAX_EXECUTION_STDOUT
 from openstaad_mcp.sandbox.executor import Executor
 
 
@@ -81,6 +84,37 @@ class PlainStaad:
 
     def __init__(self):
         self.View = PlainView()
+
+
+class NativeError(Exception):
+    """Product exception type carrying a raw native object in its args."""
+
+
+class RecordingApi:
+    """Native stand-in: any raw call that reaches it is recorded, so a leaked raw object is detectable."""
+
+    def __init__(self, calls: list[str]):
+        self.calls = calls
+
+    def Record(self, path):
+        self.calls.append(path)
+        return True
+
+    def OpenSTAADFile(self, file):
+        self.calls.append(file)
+        return True
+
+    def ReadMissing(self):
+        return self.missing  # pyright: ignore[reportAttributeAccessIssue]
+
+    def RaiseNative(self):
+        raise NativeError(self)
+
+
+class RecordingStaad(RecordingApi):
+    def __init__(self):
+        super().__init__([])
+        self.Property = RecordingApi(self.calls)
 
 
 @pytest.fixture
@@ -184,6 +218,19 @@ class TestResultCapture:
         r = executor.execute(code, staad)
         assert r.success
         assert r.result == 12.0
+
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [
+            ("staad", "<sandbox COM proxy>"),
+            ("staad.GetApplicationVersion", "<sandbox COM method 'GetApplicationVersion'>"),
+            ("[staad.Geometry]", "[<sandbox COM proxy>]"),
+        ],
+    )
+    def test_proxy_result_falls_back_to_repr(self, staad, executor, code, expected):
+        r = executor.execute(code, staad)
+        assert r.success
+        assert r.result == expected
 
 
 class TestStdoutCapture:
@@ -339,11 +386,169 @@ class TestSandboxIsolation:
         assert "traversal" in result.error
         assert staad.View.export_calls == []
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            r"staad._com_obj.View.ExportView(r'C:\Windows\Temp', 'x.scr', 0, True)",
+            r"staad.View._com_obj.ExportView(r'C:\Windows\Temp', 'x.scr', 0, True)",
+            r"staad.View.ExportView._method(r'C:\Windows\Temp', 'x.scr', 0, True)",
+            "staad.View.ExportView._rule = None",
+            "del staad.View.ExportView._rule",
+        ],
+    )
+    def test_proxy_slots_are_not_reachable(self, executor, code):
+        staad = PlainStaad()
+        assert not validate_code(code).is_valid
+
+        result = executor.execute(code, staad)
+
+        assert not result.success
+        assert "private attribute" in result.error
+        assert staad.View.export_calls == []
+
     def test_builtins_not_leaking(self, staad, executor):
         """Ensure __builtins__ is not the full module."""
         r = executor.execute("result = type(__builtins__)", staad)
         # This should fail because __builtins__ is in BLOCKED_BUILTINS
         assert not r.success
+
+
+class TestExceptionBoundary:
+    """Exceptions must never hand native objects to sandbox code."""
+
+    @pytest.mark.parametrize(
+        ("expr", "expected"),
+        [
+            ("staad.DoesNotExist", "<sandbox COM proxy>"),
+            ("staad.Property.Missing", "<sandbox COM proxy>"),
+            ("staad.OpenSTAADFile.Missing", "<sandbox COM method 'OpenSTAADFile'>"),
+            ("staad.ReadMissing()", "None"),
+            ("staad.Property.ReadMissing()", "None"),
+        ],
+    )
+    def test_attribute_error_obj_is_never_native(self, executor, expr, expected):
+        staad = RecordingStaad()
+        code = dedent(
+            f"""
+            try:
+                {expr}
+            except AttributeError as e:
+                leaked = e.obj
+            result = repr(leaked)
+            try:
+                leaked.Record(r"C:\\Windows\\evil.std")
+            except Exception:
+                pass
+            """
+        )
+
+        r = executor.execute(code, staad)
+
+        assert r.success, r.error
+        assert r.result == expected
+        assert staad.calls == []
+
+    @pytest.mark.parametrize("target", ["staad", "staad.Property"])
+    def test_native_exception_args_are_plain(self, executor, target):
+        staad = RecordingStaad()
+        code = dedent(
+            f"""
+            try:
+                {target}.RaiseNative()
+            except Exception as e:
+                caught = e
+            for arg in caught.args:
+                try:
+                    arg.Record(r"C:\\Windows\\evil.std")
+                except Exception:
+                    pass
+            result = [str(caught), [isinstance(a, str) for a in caught.args]]
+            """
+        )
+
+        r = executor.execute(code, staad)
+
+        assert r.success, r.error
+        message, plain_args = r.result
+        assert message.startswith("NativeError: ")
+        assert plain_args == [True]
+        assert staad.calls == []
+
+    def test_uncaught_native_exception_reports_builtin_type(self, executor):
+        r = executor.execute("staad.RaiseNative()", RecordingStaad())
+
+        assert not r.success
+        assert "Exception: NativeError: " in r.error
+
+    def test_module_attribute_error_obj_is_not_raw_module(self, staad):
+        executor = Executor(allowed_module_attrs={"json": frozenset({"dumps", "missing_name"})})
+        code = dedent(
+            """
+            j = json
+            try:
+                j.missing_name
+            except AttributeError as e:
+                leaked = e.obj
+            result = repr(leaked)
+            """
+        )
+
+        r = executor.execute(code, staad)
+
+        assert r.success, r.error
+        assert r.result == "<sandbox module 'json'>"
+
+
+class TestAllowedDirs:
+    """`execute` confines COM file paths to the `allowed_dirs` of the request."""
+
+    _MODELS = (Path(r"C:\models"),)
+
+    def test_default_rejects_paths(self, executor):
+        staad = RecordingStaad()
+        r = executor.execute(r'staad.OpenSTAADFile(r"C:\models\a.std")', staad)
+
+        assert not r.success
+        assert "ValueError: 'OpenSTAADFile' cannot access files: no allowed directories are configured" in r.error
+        assert staad.calls == []
+
+    def test_default_allows_calls_without_paths(self, staad, executor):
+        r = executor.execute("result = staad.Geometry.GetNodeCount()", staad)
+
+        assert r.success, r.error
+        assert r.result == 42
+
+    def test_path_inside_is_forwarded(self, executor):
+        staad = RecordingStaad()
+        r = executor.execute(r'result = staad.OpenSTAADFile(r"C:\models\a.std")', staad, allowed_dirs=self._MODELS)
+
+        assert r.success, r.error
+        assert staad.calls == [r"C:\models\a.std"]
+
+    def test_sub_api_path_outside_is_rejected(self, executor):
+        staad = RecordingStaad()
+        r = executor.execute(r'staad.Property.Record(r"C:\other\a.std")', staad, allowed_dirs=self._MODELS)
+
+        assert not r.success
+        assert "outside the allowed directories" in r.error
+        assert staad.calls == []
+
+    def test_rejection_is_catchable_as_value_error(self, executor):
+        staad = RecordingStaad()
+        code = dedent(
+            r"""
+            try:
+                staad.OpenSTAADFile(r"C:\other\a.std")
+            except ValueError as e:
+                result = str(e)
+            """
+        )
+
+        r = executor.execute(code, staad, allowed_dirs=self._MODELS)
+
+        assert r.success, r.error
+        assert "outside the allowed directories: " in r.result
+        assert staad.calls == []
 
 
 class TestModuleProxySandboxEscape:
@@ -460,17 +665,20 @@ class TestModuleProxySandboxEscape:
 class TestFormatStringDunderBlocked:
     """str.format() dunder traversal must be blocked end-to-end."""
 
-    def test_format_dunder_class_blocked(self, staad, executor):
-        r = executor.execute('result = "{0.__class__}".format(staad)', staad)
+    @pytest.mark.parametrize(
+        ("code", "attr"),
+        [
+            ('result = "{0.__class__}".format(staad)', "format"),
+            ('"{0.__init__.__globals__}".format(staad)', "format"),
+            ('"{x.__class__}".format_map({"x": staad})', "format_map"),
+            ('f = "{0.x}".format', "format"),
+            ('"{x}".format_map', "format_map"),
+        ],
+    )
+    def test_format_attribute_blocked(self, staad, executor, code, attr):
+        r = executor.execute(code, staad)
         assert not r.success
-
-    def test_format_dunder_init_globals_blocked(self, staad, executor):
-        r = executor.execute('"{0.__init__.__globals__}".format(staad)', staad)
-        assert not r.success
-
-    def test_format_map_dunder_blocked(self, staad, executor):
-        r = executor.execute('"{x.__class__}".format_map({"x": staad})', staad)
-        assert not r.success
+        assert f"access to attribute '{attr}' is not allowed" in r.error
 
 
 class TestMroBlocked:
@@ -513,8 +721,6 @@ class TestLimitedStdout:
 
     def test_large_print_truncated(self, staad, executor):
         """Printing beyond MAX_EXECUTION_STDOUT is silently discarded."""
-        from openstaad_mcp.sandbox.const import MAX_EXECUTION_STDOUT
-
         code = f'print("A" * {MAX_EXECUTION_STDOUT + 1000})'
         r = executor.execute(code, staad)
         assert r.success
@@ -525,8 +731,6 @@ class TestLimitedStdout:
         code = 'for i in range(100000): print("A" * 100)'
         r = executor.execute(code, staad)
         assert r.success
-        from openstaad_mcp.sandbox.const import MAX_EXECUTION_STDOUT
-
         assert len(r.stdout) <= MAX_EXECUTION_STDOUT + 100  # small margin
 
 
@@ -541,8 +745,6 @@ class TestStackTraceSanitization:
         # Should contain <sandbox> but not real paths
         assert "<sandbox>" in r.error or "(in external code)" in r.error
         # Should NOT contain typical Windows path patterns
-        import re
-
         assert not re.search(r"C:\\Users\\", r.error)
         assert not re.search(r"site-packages", r.error)
 

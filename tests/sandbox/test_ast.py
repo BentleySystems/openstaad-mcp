@@ -253,6 +253,34 @@ class TestBlockedCode:
         r = validate_code("x = staad.__dict__")
         assert not r.is_valid
 
+    def test_dunder_message_is_distinct(self):
+        r = validate_code("x = staad.__class__")
+        assert [e.message for e in r.errors] == ["access to dunder attribute '__class__' is not allowed"]
+
+    # -- Private (single-underscore) attribute access --
+
+    @pytest.mark.parametrize(
+        ("code", "attr"),
+        [
+            ("x = staad._com_obj", "_com_obj"),
+            ("x = staad.View._com_obj", "_com_obj"),
+            ("staad.OpenSTAADFile._method('C:\\\\a.std')", "_method"),
+            ("staad.OpenSTAADFile._rule = None", "_rule"),
+            ("del staad.OpenSTAADFile._rule", "_rule"),
+            ("x = staad._oleobj_", "_oleobj_"),
+            ("x = json._proxy_module", "_proxy_module"),
+            ("x = obj.__mangled", "__mangled"),
+            ("self._data = []", "_data"),
+        ],
+    )
+    def test_private_attribute_rejected(self, code, attr):
+        r = validate_code(code)
+        assert f"access to private attribute '{attr}' is not allowed" in [e.message for e in r.errors]
+
+    def test_private_attribute_reported_once(self):
+        r = validate_code("x = staad._oleobj_")
+        assert len(r.errors) == 1
+
     # -- Unsafe frame and co_code Attribute access --
 
     def test_gi_frame_not_blocked_by_ast(self):
@@ -384,29 +412,24 @@ class TestBlockedCode:
 class TestFormatStringDunderBlocked:
     """str.format() dunder attribute access must be blocked."""
 
-    def test_format_with_dunder_class(self):
-        r = validate_code('result = "{0.__class__}".format(staad)')
+    @pytest.mark.parametrize(
+        ("code", "attr"),
+        [
+            ('result = "{0.__class__}".format(staad)', "format"),
+            ('result = "{0.__class__.__mro__}".format([])', "format"),
+            ('result = "{0.__init__.__globals__}".format(staad)', "format"),
+            ('result = "{x.__class__}".format_map({"x": staad})', "format_map"),
+            ('"hello {0}".format("world")', "format"),
+            ('"hello {x}".format_map({"x": "world"})', "format_map"),
+            ('f = "{0.x}".format', "format"),
+            ('"{x}".format_map', "format_map"),
+            ("s.format", "format"),
+        ],
+    )
+    def test_format_attribute_blocked(self, code, attr):
+        r = validate_code(code)
         assert not r.is_valid
-
-    def test_format_with_dunder_mro(self):
-        r = validate_code('result = "{0.__class__.__mro__}".format([])')
-        assert not r.is_valid
-
-    def test_format_with_dunder_init_globals(self):
-        r = validate_code('result = "{0.__init__.__globals__}".format(staad)')
-        assert not r.is_valid
-
-    def test_format_map_with_dunder(self):
-        r = validate_code('result = "{x.__class__}".format_map({"x": staad})')
-        assert not r.is_valid
-
-    def test_format_call_blocked(self):
-        r = validate_code('"hello {0}".format("world")')
-        assert not r.is_valid
-
-    def test_format_map_call_blocked(self):
-        r = validate_code('"hello {x}".format_map({"x": "world"})')
-        assert not r.is_valid
+        assert f"access to attribute '{attr}' is not allowed" in [e.message for e in r.errors]
 
     def test_fstring_dunder_still_blocked(self):
         """f-strings with dunder access are blocked by visit_Attribute."""
