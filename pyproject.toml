@@ -41,7 +41,7 @@ dependencies = [
     "starlette>=1.0.0,<2.0.0",
     "pydantic>=2,<3",
     "pywin32>=311; platform_system == 'Windows'",
-    "openstaadpy @ git+https://github.com/BentleySystems/openstaadpy.git@26.0.1.14",
+    "openstaadpy @ git+https://github.com/BentleySystems/openstaadpy.git@v26.0.2.06",
     "openpyxl>=3.1,<4",
     "defusedxml>=0.7",
     "chardet>=5,<7.7",
@@ -49,9 +49,13 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "ast-grep-cli>=0.44.1",
+    "pre-commit>=4.0",
+    "pyright>=1.1.411",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.11",
+    "pyyaml>=6.0",
 ]
 build = [
     "pyinstaller>=6.19.0",
@@ -78,6 +82,19 @@ ignore = ["E501", "RUF200"]
 [tool.ruff.lint.isort]
 known-first-party = ["openstaad_mcp"]
 
+[tool.pyright]
+include = ["src", "tests"]
+exclude = [
+    "**/.*",
+    "**/__pycache__",
+    # Sandbox snippets run inside execute_code with injected globals; not importable modules.
+    "src/openstaad_mcp/staad_skills",
+]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
@@ -89,7 +106,7 @@ markers = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-openstaad_mcp = ["staad_skills/**/*.md"]
+openstaad_mcp = ["staad_skills/**/*.md", "staad_skills/**/*.py"]
 
 [tool.setuptools.dynamic]
 version = { attr = "openstaad_mcp._version.__version__" }

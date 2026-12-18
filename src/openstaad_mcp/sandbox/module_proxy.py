@@ -8,6 +8,8 @@ See LICENSE.md in the project root for license terms and full copyright notice.
 from types import ModuleType
 from typing import Any
 
+from openstaad_mcp.sandbox.com_proxy import _detach_errors
+
 
 class ModuleProxy:
     """Read-only proxy exposing only whitelisted attributes of a module.
@@ -23,6 +25,7 @@ class ModuleProxy:
         object.__setattr__(self, "_proxy_allowed", allowed)
         object.__setattr__(self, "_proxy_name", module.__name__)
 
+    @_detach_errors
     def __getattribute__(self, name: str) -> Any:
         if name in {"_proxy_allowed", "_proxy_module", "_proxy_name"}:
             pname = object.__getattribute__(self, "_proxy_name")

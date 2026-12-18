@@ -171,6 +171,7 @@ The server supports two transport modes:
 | `--transport {stdio,http}` | `stdio` | Transport mode |
 | `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `--log-file PATH` | OS default | Path to log file |
+| `--no-skill-tools` | off | Hide `discover_api` / `read_skills`, for clients that load the bundled skills natively (agent plugins) |
 | `--port PORT` | `18120` | **[http]** TCP port to listen on |
 | `--token TOKEN` | - | **[http]** Bearer token for authentication |
 
@@ -208,14 +209,24 @@ The server supports both **client-configured MCP roots** and **server-configured
 The server validates paths against these boundaries before any file access.
 
 **Limits:** Max file size 50 MB, max 100K rows, max 500 columns, max 50 input sheets.
-
+p
 ## Security Notes
 
 - **Bearer token authentication.** Pass `--token MY_SECRET_TOKEN` when running in HTTP mode and include `Authorization: Bearer <token>` in client requests.
 - **DNS rebinding protection.** Starlette Middlewares validate `Host`, `Sec-Fetch-Site` and `Origin` headers.
-- **Code sandbox.** The `execute_code` tool validates all Python code via
-  AST analysis before execution. Imports, file access, and dangerous
-  builtins are blocked.
+- **Code sandbox.** The `execute_code` tool validates all Python code via AST analysis before execution, then runs it against
+  runtime proxies of the COM objects. Imports, `open()` and other dangerous builtins are blocked. Returned sub-objects remain
+  proxied, and method calls retain their argument validation and deny rules.
+- **Private attributes blocked.** The AST check rejects every attribute name starting with `_` (including on the agent's own objects, e.g. `self._x`)
+  and any `.format`/`.format_map` access (use f-strings instead). The proxies also block private attributes at runtime,
+  including internal Python slots.
+- **Native exceptions detached.** Errors raised by STAAD.Pro, COM or openstaadpy reach sandbox code as plain exceptions
+  that carry only a text message, never native objects or tracebacks.
+- **COM file paths confined.** Every path-like string argument of every OpenSTAAD method must be an absolute local path
+  (no UNC, `..`, `%VAR%` or 8.3 short names), outside protected OS directories, and inside the allowed directories
+  (MCP roots or `--allowed-dirs`). When no allowed directory is configured, these calls are rejected.
+- **Formula injection.** String cells written to CSV/XLSX output are rejected if they start with `=`, `+`, `-` or `@`
+  (after leading whitespace or zero-width characters) or contain line breaks. No file is written.
 
 ## Privacy Policy
 

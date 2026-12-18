@@ -1,6 +1,6 @@
 ﻿---
 name: staad-loading
-description: "Use when defining load cases, applying self-weight, nodal loads, member loads (uniform, concentrated, trapezoidal, linear varying), plate pressure, floor loads, temperature loads, wind loads, seismic loads, load combinations, load envelopes, load lists, reference loads, notional loads, repeat loads, response spectrum loads, enclosed zone loads, direct analysis parameters, or querying load data. Covers: CreateNewPrimaryLoad, CreateNewPrimaryLoadEx/Ex2 (typed), SetLoadActive (required before adding items), SetLoadType, AddSelfWeightInXYZ(ToGeometry), AddNodalLoad, AddSupportDisplacement, AddMemberUniformForce/Moment (directions 1-9), AddMemberConcForce/Moment, AddMemberTrapezoidal, AddMemberLinearVari, AddMemberAreaLoad, AddMemberFixedEnd, AddStrainLoad, AddElementPressure (uniform), AddElementTrapPressureEx (variable/hydrostatic), AddElementHydrostaticPressure, AddMemberFloorLoad/Ex, AddTemperatureLoad, AddWindDefinition, AddWindIntensity, AddWindExposure, AddWindLoad, AddWindDefinitionASCE7Parameters, ComputeWallWindPressureProfile(ASCE72016), DeleteWindDefinition, AddSeismicDefinition, AddSeismicLoad, AddSeismicDefSelfWeight, AddSeismicDefJointWeight, AddSeismicDefFloorWeight/MemberWeight/ElementWeight/WallArea, ModifySeismicDefinitionParams, AddNotionalLoad, GetNotionalLoadCount/ByIndex, GetNoLoadFactorDirectionInNotionalLoad, AddRepeatLoad, AddAutoCombinationRepeat, GetRepeatLoadCount/ByIndex, GetNoLoadFactorInRepeatLoad, AddResponseSpectrumLoad, GetResponseSpectrumLoadCount/List/ParamCount, GetResponseSpectrumDataArraySize, GetResponseSpectrumLoad, UpdateResponseSpectrumLoad, DeleteResponseSpectrumLoad, DefineEnclosedZone, AddOpeningInEnclosedZone, IgnoreMembersForPanelFormationInEnclosedZone, IgnoreMembersForLoadTransferInEnclosedZone, AddEnclosedZoneLoad, GetEnclosedZoneCount/Names, GetEnclosedZoneBoundaryNodesCount, GetEnclosedZoneBoundaryNodeList, GetEnclosedZoneOpeningCount/NodeList, GetCountOfMembersIgnoredForPanelFormation/LoadTransferInEnclosedZone, DeleteEnclosedZone, AddDirectAnalysisDefinitionParameter, CreateLoadList, GetLoadListCount, GetLoadCountInLoadList, GetLoadsInLoadList, DeleteLoadList, CreateNewLoadCombination, AddLoadAndFactorToCombination, AddAutoLoadCombinations, GetLoadAndFactorForCombination, GetNoOfLoadAndFactorPairsForCombination, GetLoadCombinationCaseCount, GetLoadCombinationCaseNumbers, CreateNewReferenceLoad, SetReferenceLoadActive, AddReferenceLoad, GetReferenceLoadCount, GetReferenceLoadCaseCount, GetReferenceLoadCaseNumbers, GetNoOfSetsInReferenceLoad, GetReferenceLoadByIndex, GetReferenceLoadType, GetReferenceLoadCaseTitle, ClearReferenceLoadCase, DeleteReferenceLoadCases, CreateLoadEnvelop, AddLoadCasesToEnvelop, RemoveLoadCasesFromEnvelop, DeleteLoadEnvelop, GetEnvelopeCount, GetEnvelopeIDs, GetLoadEnvelopeDetails, GetLoadListfromLoadEnvelope, GetPrimaryLoadCaseNumbers/Count, GetLoadCaseTitle, GetLoadType, GetActiveLoad, IsCombinationCase, IsDynamicLoadIncluded, GetNodalLoads, GetUDLLoads, GetUNIMoments, GetTrapLoads, GetConcForces, GetConcMoments, GetLinearVaryingLoads, GetElementPressureLoads, GetElementConcLoads, GetLoadItemsCount, GetLoadItemType, GetLoadTypeCount, GetListSizeForLoadType, GetAssignmentListForLoadType, GetMemberLoadInfo, GetNodalLoadInfo, GetElementLoadInfo, ClearPrimaryLoadCase, MergeLoadsOnBeam, SplitLoadsOnBeam, BeginLoadMerging, EndLoadMerging, GetAttribute, RemoveAttribute, SetASDLoadAttribute, SetLSDLoadAttribute, GetBeamCountAtFloor, GetInfluenceArea, load envelopes, querying loads, deleting/removing loads (DeleteWindDefinition, DeleteLoadList, DeleteReferenceLoadCases, DeleteLoadEnvelop, RemoveLoadCasesFromEnvelop, DeletePrimaryLoadCases, RemoveAttribute, DeleteDirectAnalysisDefinition). Requires staad-core."
+description: "Use when defining or querying loads: primary load cases, self-weight, nodal/member/plate/floor/temperature loads, wind, seismic, response spectrum, notional, repeat and reference loads, enclosed zones, load lists, combinations, envelopes, direct analysis. Requires staad-core."
 ---
 
 # STAAD.Pro Loading
@@ -153,9 +153,8 @@ load.AddWindLoad(typeNo, direction, fraction, openStructure, YMIN, YMAX, ZMIN, Z
 
 ### Seismic Loads
 
-`AddSeismicDefinition(type, accidental)` — `type` is a 0-24 code index (0=UBC 1985, 2=UBC 1997, 5=IBC 2000,
-19=Canadian NRC-2010, etc.) — see LOAD_CODES.md "Seismic Definition Type Codes (AddSeismicDefinition)" for the
-full table. `accidental` is a `0`/`1` flag (consider accidental torsion), not a scale factor.
+`AddSeismicDefinition(type, accidental)` — `type` is a 0-26 code index (0=UBC 1985, 2=UBC 1997, 5=IBC 2000,
+19=Canadian NRC-2010, etc.) — see LOAD_CODES.md "Seismic Definition Type Codes (AddSeismicDefinition)" for the full table. `accidental` is a `0`/`1` flag (consider accidental torsion), not a scale factor.
 
 `AddSeismicLoad(direction, factor)`'s `direction` is **0=X, 1=Y, 2=Z** (zero-indexed global axis) — live-verified: `3` raises `OsInvalidLoadDirection: [-8001] Invalid load direction` immediately, and `1` (Y) fails at analysis time with `"THE LATERAL SEISMIC LOAD HAS BEEN APPLIED ALONG GLOBAL Y DIRECTION"` on a Y-up model (Y is vertical there, not a valid lateral direction) — pick `0`/`2` for a Y-up model, `0`/`1` for a Z-up model.
 
@@ -168,44 +167,59 @@ for name, val in ubc_1997_params.items():
     load.ModifySeismicDefinitionParams(name, val)   # ALL of these are mandatory for UBC 1997 — see Gotchas
 load.AddSeismicLoad(0, 1.0)   # direction: 0=X, 1=Y, 2=Z
 ```
-See [seismic-definition.py](./scripts/seismic-definition.py) for a full working example.
+See [seismic-definition.py](./references/seismic-definition.py) for a full working example.
 
 **Load case ordering (live-verified, not obvious from the API):** for UBC/IBC-type seismic definitions, every seismic load case must be defined **before any non-seismic load case** in the model — confirmed via the real engine error `"UBC LOAD CASES MUST BE DEFINED BEFORE ANY OTHER LOAD CASE"` when a seismic case was added (via `CreateNewPrimaryLoadEx`) after pre-existing Dead/Wind cases. If you're adding seismic loads to a model that already has non-seismic load cases, either build the whole model's load cases in seismic-first order from the start, or delete and recreate the non-seismic cases after the seismic one(s) with `CreateNewPrimaryLoadEx2(title, loadType, loadCaseNo)` using explicit case numbers to control the order.
 
 **Advanced seismic weight definitions** (each adds to the currently active seismic definition):
 ```python
+load.AddSeismicDefSelfWeight(weightFactor)   # factor applied to structure self-weight as seismic mass
+load.AddSeismicDefJointWeight(weight, nodeIds)
 load.AddSeismicDefElementWeight(pressure, elementIds)
 load.AddSeismicDefMemberWeight(seismicType, loadType, weight, startDist, endDist, memberIds)  # loadType: 1=uniform, 2=concentrated
 load.AddSeismicDefFloorWeight(rangeType, loadDirection, pressure, grpOrOneWay, yMin, yMax, zMin, zMax, xMin, xMax)
 load.AddSeismicDefWallArea(seismicType, direction, sizeArray)   # IS 1893-2016 only; direction: "X" or "Z"
 
+load.AddSeismicDefFloorLoadOnGroupWeight(seismicType, groupName, weight, bInclined, bOneWay, towardsMemberNo)  # groupName must be a FLOOR-type group; towardsMemberNo: 0 if unused
+load.AddSeismicDefReferenceLoad(seismicType, direction, refLoadIds, factors)  # direction: 4=X, 5=Y, 6=Z — NOT AddSeismicLoad's 0/1/2
+
 # Modify/add a single named parameter in the active seismic definition (param names are code-specific — see LOAD_CODES.md "Seismic Definition Parameter Keywords" for the full per-code table)
 load.ModifySeismicDefinitionParams(paramName, value)  # e.g. load.ModifySeismicDefinitionParams("ZONE", 0.2)
+
+# Delete the model's seismic definition (newer API — same caveats as above): seismicType 0 = auto-detect
+load.DeleteSeismicDefinition(0)
 ```
 
-**Gotchas (live-verified):**
-- `AddSeismicDefinition` returns `True` for **any** `type` in roughly 0-49 even though only 0-25 are real,
-  implemented codes returns `False` only for `type < 0` or `type >= 50`. A `True` return does **not** mean the
+`AddSeismicDefReferenceLoad`'s `refLoadIds` are **REFERENCE load IDs** (created via `CreateNewReferenceLoad` —
+see the Reference Loads section below), not primary case numbers. Pass either two scalars, or a list of IDs
+with a list (or scalar) of factors — but NOT a scalar ID with a list of factors (the wrapper calls
+`float(factorList)` on that path and raises `TypeError`). With lists, `factors` must contain at least one
+factor per reference load (the wrapper raises `ValueError` otherwise; extra factors beyond the ID count are
+silently truncated) and the wrapper raises `ValueError` for any `direction` outside 4-6. The `seismicType`
+argument of all three newer functions uses the LOAD_CODES.md "Seismic Type Codes (AddSeismicDefMemberWeight)"
+table — prefer `0` (AUTO DETECT).
+
+**Gotchas (verification status noted per bullet):**
+- `AddSeismicDefinition` returns `True` for **any** `type` in roughly 0-49 even though only 0-26 are real,
+  implemented codes returns `False` only for `type < 0` or `type >= 50` (live-verified). A `True` return does **not** mean the
   type was valid — cross-check against the LOAD_CODES.md table before trusting it, and never guess an
   undocumented type number.
 - There is **no getter** to read back a seismic definition's type/code after it is set (no
   `GetSeismicDefinition`/`GetSeismicDefinitionType`/equivalent exists on `staad.Load`) — the API is write-only.
-- Return-value conventions differ by function: `AddSeismicDefinition`/`AddSeismicDefSelfWeight` return a real
-  Python `bool`, but `AddSeismicDefJointWeight` (and `AddSeismicDefWallArea`) return a raw integer error code
-  where `0` means success — do not treat `0` as falsy/failure for those two.
 - `AddSeismicDefMemberWeight`'s `seismicType` and `AddSeismicDefWallArea`'s `seismicType` use **different
   numbering** from `AddSeismicDefinition`'s `type` for the same codes (see LOAD_CODES.md — three separate
-  tables). Never reuse a type number across these functions.
-- **Only one seismic load definition (`DEFINE <code> LOAD` block) is allowed per model** — STAAD.Pro does
-  not support stacking multiple definitions. There is **no COM function to delete/replace an existing
-  seismic definition** once `AddSeismicDefinition` is called (confirmed: no such function exists anywhere
-  in `openstaadpy`'s `osload.py` or `oscommand.py`). Calling `AddSeismicDefinition` again in the same
-  session to fix a mistake leaves the old definition behind and produces a generic
-  `"ABOVE LINE CONTAINS ERRONEOUS DATA"` analysis error unrelated to whatever you actually changed. To
-  redefine, either discard all in-memory changes (see staad-core for the "switch to a different file, then
-  back" re-parse trick) before the old definition is ever saved, or delete the existing seismic definition
-  through the STAAD.Pro UI (Definitions tree) / by editing the `.std` file directly if it was already saved
-  — there is no automation-only path to remove one.
+  tables). Never reuse a type number across these functions. The `seismicType`/`nTypeNo` argument of
+  `DeleteSeismicDefinition`, `AddSeismicDefReferenceLoad` and `AddSeismicDefFloorLoadOnGroupWeight` uses the
+  LOAD_CODES.md "Seismic Type Codes (AddSeismicDefMemberWeight)" table — prefer `0` (AUTO DETECT) over
+  guessing a number.
+- STAAD.Pro does not support stacking multiple seismic definitions. Calling `AddSeismicDefinition` again in
+  the same session to fix a mistake leaves the old definition behind and produces a generic
+  `"ABOVE LINE CONTAINS ERRONEOUS DATA"` analysis error unrelated to whatever you actually changed. Use
+  `DeleteSeismicDefinition(seismicType)` (`0` = auto-detect) as the automation path to remove the existing
+  definition before redefining. If it is not available or fails, fall back to the verified workarounds:
+  discard all in-memory changes (see staad-core for the "switch to a different file, then back" re-parse
+  trick) before the old definition is ever saved, delete the existing seismic definition through the
+  STAAD.Pro UI (Definitions tree), or edit the `.std` file directly if it was already saved.
 - UBC/IBC seismic load cases must be defined **before any non-seismic load case** in the model (live-verified
   engine error: `"UBC LOAD CASES MUST BE DEFINED BEFORE ANY OTHER LOAD CASE"`) — see the Load Case ordering
   note above.
@@ -254,7 +268,7 @@ load.AddResponseSpectrumLoad(6, 2, ["X", "ACC"], [1.0, 1.0], ["SS", "S1", "FA", 
 load.AddResponseSpectrumLoad(0, 0, ["X", "ACC"], [1.0, 1.0], [], [], [0.1, 0.5, 0.5, 0.3, 1.0, 0.1])
 # Generic/Custom — no set2; needs a real dataPairs period/acceleration table instead
 ```
-See [response-spectrum.py](./scripts/response-spectrum.py) for the full working script.
+See [response-spectrum.py](./references/response-spectrum.py) for the full working script.
 
 Manage/inspect existing response spectrum load items by load case number and load ID (`loadId` is 1-based, per-load-case):
 ```python
@@ -271,7 +285,7 @@ load.DeleteResponseSpectrumLoad(loadCaseNumber, loadId)    # → bool
 ```
 
 ### Enclosed Zones
-Enclosed zones let you apply pressure/area loads over a boundary of nodes without modeling plates — used for panel/tributary load transfer to surrounding members. `boundaryNodeNos` must be passed in actual polygon traversal order (a walk around the perimeter), not sorted-by-ID order — use `staad.Geometry.IdentifyFloorBoundariesFromNodes()` + `GetFloorBoundaryNodesByIndex()` to get the correctly-ordered node list (confirmed live: passing `GetFloorNodesAtLevel()`'s raw sorted-ID list instead produced a self-intersecting/concave zone). See [enclosed-zone.py](./scripts/enclosed-zone.py) for the full required sequence.
+Enclosed zones let you apply pressure/area loads over a boundary of nodes without modeling plates — used for panel/tributary load transfer to surrounding members. `boundaryNodeNos` must be passed in actual polygon traversal order (a walk around the perimeter), not sorted-by-ID order — use `staad.Geometry.IdentifyFloorBoundariesFromNodes()` + `GetFloorBoundaryNodesByIndex()` to get the correctly-ordered node list (confirmed live: passing `GetFloorNodesAtLevel()`'s raw sorted-ID list instead produced a self-intersecting/concave zone). See [enclosed-zone.py](./references/enclosed-zone.py) for the full required sequence.
 
 > **WARNING — data integrity:** `zoneName` must be **uppercase alphanumeric only** (`A-Z`, `0-9`, ≤ the engine's max zone-name length) — no spaces, underscores, or hyphens (e.g. `ZONE144`, not `MID_LEVEL-ZONE`). `DefineEnclosedZone` uppercases the name internally and does **not** reject invalid names at call time — errors surface later, silently, when the model is saved and the `.std` file is re-parsed. Sanitize `zoneName` yourself before calling.
 
@@ -519,11 +533,11 @@ beam_to_area = load.GetInfluenceArea(xMin, xMax, yMin, yMax, zMin, zMax, directi
 
 ## Examples
 
-- [self-weight.py](./scripts/self-weight.py) — create a primary load case with self-weight
-- [hydrostatic-tank.py](./scripts/hydrostatic-tank.py) — assign hydrostatic pressure to a plate tank
-- [load-lists-and-reference-loads.py](./scripts/load-lists-and-reference-loads.py) — group load cases into a load list, build a reference load
-- [enclosed-zone.py](./scripts/enclosed-zone.py) — define an enclosed zone on a floor boundary and apply a zone load (shows the required `Geometry.IdentifyFloorBoundariesFromNodes` → `GetFloorBoundaryNodesByIndex` boundary-ordering step)
-- [response-spectrum.py](./scripts/response-spectrum.py) — add a response spectrum load (rsaCode/rsaCombination as ints, e.g. IBC 2006 + CQC) and verify it back via `GetResponseSpectrumLoad`
+- [self-weight.py](./references/self-weight.py) — create a primary load case with self-weight
+- [hydrostatic-tank.py](./references/hydrostatic-tank.py) — assign hydrostatic pressure to a plate tank
+- [load-lists-and-reference-loads.py](./references/load-lists-and-reference-loads.py) — group load cases into a load list, build a reference load
+- [enclosed-zone.py](./references/enclosed-zone.py) — define an enclosed zone on a floor boundary and apply a zone load (shows the required `Geometry.IdentifyFloorBoundariesFromNodes` → `GetFloorBoundaryNodesByIndex` boundary-ordering step)
+- [response-spectrum.py](./references/response-spectrum.py) — add a response spectrum load (rsaCode/rsaCombination as ints, e.g. IBC 2006 + CQC) and verify it back via `GetResponseSpectrumLoad`
 
 ## Gotchas
 

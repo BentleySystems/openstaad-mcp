@@ -11,25 +11,35 @@ MCP roots as the containment boundary.  Both ``input_data_path`` and
 ``output_data_path`` go through :func:`validate_io_path` — one function,
 not duplicated logic.
 
-Validation order (do **not** reorder — see Research-file-io.md §5.2):
-1. Roots guard   — at least one allowed directory must be provided.
+Validation order:
+1. Input guards  — require allowed directories and reject raw UNC/device paths and null bytes.
 2. Resolve       — canonicalise the path (collapse ``..``, follow symlinks).
-3. UNC reject    — resolved path must not be a network path.
-4. Containment   — resolved path must be inside at least one allowed dir.
+3. UNC reject    — also reject network/device paths returned by resolution.
+4. Containment   — resolved path must be inside at least one local allowed dir.
 5. Extension     — must be ``.csv`` or ``.xlsx``.
 6. Existence     — read: file must exist; write: parent dir must exist.
+
+:func:`is_within_allowed_dirs` is the containment check shared with the sandbox, which
+applies it to file paths passed to OpenSTAAD COM methods.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlparse
 
 from openstaad_mcp.file_io.const import ALLOWED_FILE_EXTENSIONS
 
-_UNC_RE = re.compile(r"^(?:\\\\|//)", re.ASCII)
+_UNC_RE = re.compile(r"^[\\/](?:[\\/]|\?\?[\\/])", re.ASCII)
+_UNC_ERROR = "Network or device paths are not allowed"
+
+
+def is_network_or_device_path(path: str) -> bool:
+    """Check Windows network and device prefixes without touching the filesystem."""
+    return bool(_UNC_RE.match(path))
 
 
 class FileIOError(Exception):
@@ -44,13 +54,13 @@ class FileIOError(Exception):
 def parse_roots_to_dirs(roots: list) -> list[Path]:
     """Convert MCP ``Root`` objects (with ``file://`` URIs) to local ``Path`` instances.
 
-    Non-``file://`` URIs are silently skipped.
+    Non-file URIs and network or device roots are silently skipped.
     """
     dirs: list[Path] = []
     for root in roots:
         uri: str = root.uri if hasattr(root, "uri") else str(root)
         parsed = urlparse(str(uri))  # str() normalises Pydantic FileUrl / AnyUrl types
-        if parsed.scheme != "file":
+        if parsed.scheme != "file" or parsed.netloc.lower() not in ("", "localhost"):
             continue
         # RFC 8089: file:///C:/path → parsed.path = "/C:/path"
         # The leading "/" is an artifact of the URI authority; strip it
@@ -58,8 +68,30 @@ def parse_roots_to_dirs(roots: list) -> list[Path]:
         local = unquote(parsed.path)
         if local.startswith("/") and len(local) > 2 and local[2] == ":":
             local = local[1:]  # /C:/foo → C:/foo
+        if is_network_or_device_path(local):
+            continue
         dirs.append(Path(local))
     return dirs
+
+
+def _is_within_local_root(resolved: Path, root: Path) -> bool:
+    if is_network_or_device_path(str(root)):
+        return False
+    try:
+        resolved_root = root.resolve()
+    except ValueError:
+        return False
+    return not is_network_or_device_path(str(resolved_root)) and resolved.is_relative_to(resolved_root)
+
+
+def is_within_allowed_dirs(path: str, allowed_dirs: Sequence[Path]) -> bool:
+    """Return whether the absolute Windows *path* lies inside a local allowed directory."""
+    if not allowed_dirs or is_network_or_device_path(path):
+        return False
+    resolved = Path(path).resolve(strict=False)
+    if is_network_or_device_path(str(resolved)):
+        return False
+    return any(_is_within_local_root(resolved, root) for root in allowed_dirs)
 
 
 def validate_io_path(
@@ -101,6 +133,10 @@ def validate_io_path(
     if "\x00" in raw_path:
         raise FileIOError("UNSUPPORTED_FORMAT", "Null bytes are not allowed in file paths")
 
+    # On Windows, resolve() can open a network path before returning.
+    if is_network_or_device_path(raw_path):
+        raise FileIOError("UNC_REJECTED", _UNC_ERROR)
+
     # ── 2. Resolve ───────────────────────────────────────────────────
     try:
         resolved = Path(raw_path).resolve()
@@ -108,20 +144,11 @@ def validate_io_path(
         raise FileIOError("UNSUPPORTED_FORMAT", f"Invalid path: {exc}") from None
 
     # ── 3. UNC reject ────────────────────────────────────────────────
-    resolved_str = str(resolved)
-    if _UNC_RE.match(resolved_str):
-        raise FileIOError("UNC_REJECTED", "Network paths (UNC) are not allowed")
+    if is_network_or_device_path(str(resolved)):
+        raise FileIOError("UNC_REJECTED", _UNC_ERROR)
 
     # ── 4. Containment ───────────────────────────────────────────────
-    inside_any = False
-    for root_dir in allowed_dirs:
-        try:
-            resolved.relative_to(root_dir.resolve())
-            inside_any = True
-            break
-        except ValueError:
-            continue
-    if not inside_any:
+    if not any(_is_within_local_root(resolved, root) for root in allowed_dirs):
         raise FileIOError(
             "PATH_OUTSIDE_ROOTS",
             f"Path is outside all allowed directories: {resolved}",

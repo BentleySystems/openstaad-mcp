@@ -10,6 +10,7 @@ Tests for InstanceRegistry, get_active_instances, and connect_and_run.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 from pathlib import Path
@@ -17,16 +18,25 @@ from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
+from mcp.types import TextContent
 
 from openstaad_mcp.connection import InstanceRegistry, StaadInstance, connect_and_run
 from openstaad_mcp.server import create_mcp_server
+
+
+def _text(result: Any) -> str:
+    """Return the text of the first content block of an MCP tool result."""
+    content = result.content[0]
+    assert isinstance(content, TextContent)
+    return content.text
+
 
 # ---------------------------------------------------------------------------
 # get_active_instances — ROT enumeration (mocked COM layer)
 # ---------------------------------------------------------------------------
 
 
-def _make_moniker(display_name: str, pid: int = 1234, version: str = "22.12") -> MagicMock:
+def _make_moniker(display_name: str, pid: int = 1234, version: str = "22.12") -> tuple[MagicMock, MagicMock]:
     """Build a minimal mock IMoniker that behaves like a STAAD FileMoniker."""
     staad_obj = MagicMock()
     staad_obj.GetProcessId = pid
@@ -152,7 +162,7 @@ class TestInstanceSelection:
         with _mock_get_active_instances([]):
             mcp = create_mcp_server(allowed_dirs=[])
             result = asyncio.run(mcp.call_tool("execute_code", {"code": "result = 1"}))
-            text = result.content[0].text
+            text = _text(result)
             assert "No STAAD.Pro instances found" in text
 
     def test_auto_select_errors_on_multiple_instances(self):
@@ -163,7 +173,7 @@ class TestInstanceSelection:
         with _mock_get_active_instances(two):
             mcp = create_mcp_server(allowed_dirs=[])
             result = asyncio.run(mcp.call_tool("execute_code", {"code": "result = 1"}))
-            text = result.content[0].text
+            text = _text(result)
             assert "staadPro1" in text
             assert "staadPro2" in text
 
@@ -188,7 +198,7 @@ class TestGetStatusAllowedDirs:
             mcp = create_mcp_server(allowed_dirs=[Path("C:\\Models"), Path("C:\\Exports")])
             result = asyncio.run(mcp.call_tool("get_status", {}))
 
-        text = result.content[0].text
+        text = _text(result)
         assert "Models" in text
         assert "Exports" in text
 
@@ -200,16 +210,63 @@ class TestGetStatusAllowedDirs:
             mcp = create_mcp_server(allowed_dirs=[])
             result = asyncio.run(mcp.call_tool("get_status", {}))
 
-        assert '"allowed_dirs":[]' in result.content[0].text
+        assert '"allowed_dirs":[]' in _text(result)
 
     def test_reports_allowed_dirs_even_when_no_instance_found(self):
         with _mock_get_active_instances([]):
             mcp = create_mcp_server(allowed_dirs=[Path("C:\\Models")])
             result = asyncio.run(mcp.call_tool("get_status", {}))
 
-        text = result.content[0].text
+        text = _text(result)
         assert "No STAAD.Pro instances found" in text
         assert "Models" in text
+
+
+class _FileRoot:
+    """OpenSTAAD root stand-in that records the files it is asked to open."""
+
+    def __init__(self) -> None:
+        self.opened: list[str] = []
+
+    def OpenSTAADFile(self, file: str) -> bool:
+        self.opened.append(file)
+        return True
+
+
+class TestExecuteCodeAllowedDirs:
+    """`execute_code` must confine COM file paths to the resolved allowed dirs."""
+
+    _INSTANCE: ClassVar = [StaadInstance(alias="staadPro1", pid=1234, file_path="C:\\A.std", version="22.12")]
+
+    def _open(self, allowed_dirs: list[Path], path: str) -> tuple[dict[str, Any], list[str]]:
+        root = _FileRoot()
+        with (
+            _mock_get_active_instances(self._INSTANCE),
+            patch("openstaad_mcp.server.connect_and_run", side_effect=lambda run, _model: run(root)),
+        ):
+            mcp = create_mcp_server(allowed_dirs=allowed_dirs)
+            result = asyncio.run(mcp.call_tool("execute_code", {"code": f"result = staad.OpenSTAADFile({path!r})"}))
+        return json.loads(_text(result)), root.opened
+
+    def test_path_inside_allowed_dirs_is_opened(self):
+        result, opened = self._open([Path("C:\\Models")], "C:\\Models\\a.std")
+
+        assert result["success"], result["error"]
+        assert opened == ["C:\\Models\\a.std"]
+
+    def test_path_outside_allowed_dirs_is_rejected(self):
+        result, opened = self._open([Path("C:\\Models")], "C:\\Other\\a.std")
+
+        assert not result["success"]
+        assert "outside the allowed directories" in result["error"]
+        assert opened == []
+
+    def test_path_rejected_when_no_allowed_dirs(self):
+        result, opened = self._open([], "C:\\Models\\a.std")
+
+        assert not result["success"]
+        assert "no allowed directories are configured" in result["error"]
+        assert opened == []
 
 
 # ---------------------------------------------------------------------------

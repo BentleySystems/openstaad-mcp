@@ -2,9 +2,27 @@
 Tests for the COM object proxy.
 """
 
+import os
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
-from openstaad_mcp.sandbox.com_proxy import COMProxy, validate_file_path
+from openstaad_mcp.sandbox.com_proxy import COMProxy, _maybe_wrap, validate_file_path
+
+if sys.platform == "win32":
+    import _winapi
+
+# Only the directories these tests use. Never add a drive root: every containment check would pass.
+_ALLOWED = (
+    Path(r"C:\models"),
+    Path(r"C:\a"),
+    Path(r"C:\exports"),
+    Path(r"C:\projects"),
+    Path(r"C:\Users\me\models"),
+)
 
 
 class FakeGeometry:
@@ -177,7 +195,7 @@ class FakePlainOSRoot:
 
 @pytest.fixture
 def proxy():
-    return COMProxy(FakeCOMObj())
+    return COMProxy(FakeCOMObj(), _ALLOWED)
 
 
 class TestBlockedInternalAttrs:
@@ -206,6 +224,17 @@ class TestBlockedInternalAttrs:
     def test_enum_blocked(self, proxy):
         with pytest.raises(AttributeError, match="not allowed"):
             _ = proxy._enum_
+
+    def test_proxy_slot_blocked(self, proxy):
+        with pytest.raises(AttributeError, match="not allowed"):
+            _ = proxy._com_obj
+        with pytest.raises(AttributeError, match="not allowed"):
+            _ = proxy._allowed_dirs
+
+    @pytest.mark.parametrize("name", ["_method", "_name", "_rule", "_allowed_dirs", "__class__"])
+    def test_method_wrapper_internals_blocked(self, proxy, name):
+        with pytest.raises(AttributeError, match="not allowed"):
+            getattr(proxy.OpenSTAADFile, name)
 
 
 class TestBlockedDunderAttrs:
@@ -454,8 +483,13 @@ class TestDenyByDefaultScan:
     def test_unlisted_method_allows_ordinary_path(self, proxy):
         assert proxy.SaveAs("C:\\models\\report.pdf") is True
 
-    def test_unlisted_method_allows_drive_root(self, proxy):
-        assert proxy.SaveAs("C:\\") is True
+    def test_unlisted_method_rejects_drive_root_outside_allowed_dirs(self, proxy):
+        with pytest.raises(ValueError, match="outside the allowed directories"):
+            proxy.SaveAs("C:\\")
+
+    def test_unlisted_method_allows_drive_root_when_it_is_an_allowed_dir(self):
+        drive_root_proxy = COMProxy(FakeCOMObj(), (Path("C:\\"),))
+        assert drive_root_proxy.SaveAs("C:\\") is True
 
 
 class TestNonPathArgumentsAllowed:
@@ -505,34 +539,224 @@ class TestDeniedMethods:
         assert prop.GetStandardSectionName(1) == "W14X90"
 
 
+class RecordingApi:
+    """Native stand-in whose every method call is recorded, so a forwarded call is detectable."""
+
+    def __init__(self, calls: list[tuple[str, tuple]]):
+        self.calls = calls
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def method(*args, **kwargs):
+            self.calls.append((name, args + tuple(kwargs.values())))
+            return True
+
+        return method
+
+
+class RecordingRoot(RecordingApi):
+    def __init__(self):
+        super().__init__([])
+        self.Geometry = RecordingApi(self.calls)
+        self.View = RecordingApi(self.calls)
+
+    def GetSubApis(self):
+        return [RecordingApi(self.calls)], {"sub": RecordingApi(self.calls)}
+
+
+_PROJECT = Path(r"C:\Users\me\Documents\Project")
+_OTHER_CLIENT = r"C:\Users\me\Documents\OtherClient"
+_STARTUP = r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+_MODELS = (Path(r"C:\models"),)
+_OUTSIDE = "outside the allowed directories"
+_NO_DIRS = "no allowed directories are configured"
+
+
+class TestAllowedDirsContainment:
+    """File paths passed to COM methods must stay inside the allowed directories."""
+
+    @pytest.fixture
+    def root(self):
+        return RecordingRoot()
+
+    @pytest.fixture
+    def models_proxy(self, root):
+        return COMProxy(root, _MODELS)
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.OpenSTAADFile(rf"{_OTHER_CLIENT}\confidential.std"),
+            lambda p: p.SaveAs(rf"{_OTHER_CLIENT}\overwritten.std"),
+            lambda p: p.View.ExportView(_STARTUP, "update.png", 3, 0),
+        ],
+        ids=["OpenSTAADFile", "SaveAs", "ExportView"],
+    )
+    def test_reporter_proof_of_concept_rejected(self, root, call):
+        with pytest.raises(ValueError, match=_OUTSIDE):
+            call(COMProxy(root, (_PROJECT,)))
+        assert root.calls == []
+
+    def test_rejection_message_names_path_and_allowed_dirs(self, root):
+        with pytest.raises(ValueError) as exc_info:
+            COMProxy(root, (_PROJECT,)).OpenSTAADFile(rf"{_OTHER_CLIENT}\confidential.std")
+        assert str(exc_info.value) == (
+            rf"'OpenSTAADFile' cannot access '{_OTHER_CLIENT}\confidential.std': "
+            rf"it is outside the allowed directories: {_PROJECT}"
+        )
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.OpenSTAADFile(r"C:\models\bridge.std"),
+            lambda p: p.SaveAs(r"C:\models\sub\copy.std"),
+            lambda p: p.View.ExportView(r"C:\models", "a.jpg", 1, True),
+            lambda p: p.OpenSTAADFile(r"c:\MODELS\a.std"),
+            lambda p: p.OpenSTAADFile("C:/models/a.std"),
+        ],
+        ids=["inside", "nested", "allowed-dir-itself", "case-variant", "forward-slashes"],
+    )
+    def test_paths_inside_allowed_dirs_accepted(self, root, models_proxy, call):
+        assert call(models_proxy) is True
+        assert len(root.calls) == 1
+
+    def test_any_allowed_dir_matches(self, root):
+        proxy = COMProxy(root, (Path(r"C:\models"), Path(r"D:\exports")))
+        assert proxy.SaveAs(r"D:\exports\a.std") is True
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.OpenSTAADFile(r"C:\models2\a.std"),
+            lambda p: p.OpenSTAADFile(r"C:\models.\a.std"),
+            lambda p: p.OpenSTAADFile(r"D:\models\a.std"),
+            lambda p: p.OpenSTAADFile(file=r"C:\other\a.std"),
+            lambda p: p.GetAnalysisStatus(modelPath=r"C:\other\a.std"),
+            lambda p: p.SaveAs(r"C:\other\a.std"),
+            lambda p: p.SaveAs(path=r"C:\other\a.std"),
+            lambda p: p.View.ExportView(r"C:\other", "a.jpg", 1, True),
+            lambda p: p.View.ExportView(r"C:\models", r"C:\other\a.jpg", 1, True),
+        ],
+        ids=[
+            "sibling-prefix",
+            "trailing-dot",
+            "other-drive",
+            "keyword",
+            "optional-keyword",
+            "unlisted-method",
+            "unlisted-method-keyword",
+            "export-view-directory",
+            "export-view-joined-path",
+        ],
+    )
+    def test_paths_outside_allowed_dirs_rejected(self, root, models_proxy, call):
+        with pytest.raises(ValueError, match=_OUTSIDE):
+            call(models_proxy)
+        assert root.calls == []
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.OpenSTAADFile(r"C:\models\a.std"),
+            lambda p: p.NewSTAADFile(r"C:\models\a.std", 1, 0),
+            lambda p: p.GetAnalysisStatus(r"C:\models\a.std"),
+            lambda p: p.SaveAs(r"C:\models\a.std"),
+            lambda p: p.View.ExportView(r"C:\models", "a.jpg", 1, True),
+        ],
+        ids=["OpenSTAADFile", "NewSTAADFile", "GetAnalysisStatus", "SaveAs", "ExportView"],
+    )
+    def test_empty_allowed_dirs_rejects_every_path(self, root, call):
+        with pytest.raises(ValueError, match=_NO_DIRS):
+            call(COMProxy(root, ()))
+        assert root.calls == []
+
+    def test_empty_allowed_dirs_allows_calls_without_paths(self, root):
+        proxy = COMProxy(root, ())
+        assert proxy.GetSTAADFile() is True
+        assert proxy.GetAnalysisStatus() is True
+        assert proxy.Geometry.GetNodeCount() is True
+        assert proxy.SetInputUnits("kN/m2") is True
+        assert [name for name, _ in root.calls] == [
+            "GetSTAADFile",
+            "GetAnalysisStatus",
+            "GetNodeCount",
+            "SetInputUnits",
+        ]
+
+    def test_sub_api_keeps_allowed_dirs(self, root, models_proxy):
+        geometry = models_proxy.Geometry
+        with pytest.raises(ValueError, match=_OUTSIDE):
+            geometry.X(r"C:\other\a.std")
+        assert geometry.X(r"C:\models\a.std") is True
+        assert root.calls == [("X", (r"C:\models\a.std",))]
+
+    def test_items_of_returned_containers_keep_allowed_dirs(self, root, models_proxy):
+        listed, mapped = models_proxy.GetSubApis()
+        for sub_api in (listed[0], mapped["sub"]):
+            with pytest.raises(ValueError, match=_OUTSIDE):
+                sub_api.X(r"C:\other\a.std")
+        assert root.calls == []
+
+    @pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+    def test_junction_inside_allowed_dir_pointing_outside_rejected(self, root, tmp_path):
+        allowed, outside = tmp_path / "allowed", tmp_path / "outside"
+        allowed.mkdir()
+        outside.mkdir()
+        _winapi.CreateJunction(str(outside), str(allowed / "link"))
+        proxy = COMProxy(root, (allowed,))
+
+        assert proxy.OpenSTAADFile(str(allowed / "real.std")) is True
+        with pytest.raises(ValueError, match=_OUTSIDE):
+            proxy.OpenSTAADFile(str(allowed / "link" / "a.std"))
+        assert root.calls == [("OpenSTAADFile", (str(allowed / "real.std"),))]
+
+    def test_validate_file_path_requires_allowed_dirs(self):
+        with pytest.raises(TypeError, match="allowed_dirs"):
+            validate_file_path(r"C:\models\a.std", allowed_extensions=frozenset({".std"}), method_name="Test")  # pyright: ignore[reportCallIssue]
+
+
 class TestValidateFilePathUnit:
     """Direct unit tests for the validate_file_path function."""
 
     def test_empty_string_rejected(self):
         with pytest.raises(ValueError, match="non-empty"):
-            validate_file_path("", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path("", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED)
 
     def test_non_string_rejected(self):
         with pytest.raises(ValueError, match="non-empty"):
-            validate_file_path(123, allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(123, allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED)  # pyright: ignore[reportArgumentType]
 
     def test_unc_rejected(self):
         with pytest.raises(ValueError, match="UNC"):
-            validate_file_path("\\\\host\\share\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "\\\\host\\share\\f.std",
+                allowed_extensions=frozenset({".std"}),
+                method_name="Test",
+                allowed_dirs=_ALLOWED,
+            )
 
     def test_unc_forward_slash_rejected(self):
         with pytest.raises(ValueError, match="UNC"):
-            validate_file_path("//host/share/f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "//host/share/f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_unc_device_path_rejected(self):
         with pytest.raises(ValueError, match="UNC"):
             validate_file_path(
-                "\\\\?\\UNC\\host\\share\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test"
+                "\\\\?\\UNC\\host\\share\\f.std",
+                allowed_extensions=frozenset({".std"}),
+                method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_relative_rejected(self):
         with pytest.raises(ValueError, match="absolute"):
-            validate_file_path("models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_traversal_rejected(self):
         with pytest.raises(ValueError, match="traversal"):
@@ -540,19 +764,26 @@ class TestValidateFilePathUnit:
                 "C:\\a\\..\\..\\Windows\\f.std",
                 allowed_extensions=frozenset({".std"}),
                 method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_wrong_extension_rejected(self):
         with pytest.raises(ValueError, match="extensions"):
-            validate_file_path("C:\\a\\f.exe", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\a\\f.exe", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_no_extension_rejected(self):
         with pytest.raises(ValueError, match="extensions"):
-            validate_file_path("C:\\a\\noext", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\a\\noext", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_protected_windows(self):
         with pytest.raises(ValueError, match="protected"):
-            validate_file_path("C:\\Windows\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\Windows\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_protected_program_files(self):
         with pytest.raises(ValueError, match="protected"):
@@ -560,6 +791,7 @@ class TestValidateFilePathUnit:
                 "C:\\Program Files\\app\\f.std",
                 allowed_extensions=frozenset({".std"}),
                 method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_protected_program_files_x86(self):
@@ -568,26 +800,37 @@ class TestValidateFilePathUnit:
                 "C:\\Program Files (x86)\\app\\f.std",
                 allowed_extensions=frozenset({".std"}),
                 method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_valid_path_passes(self):
         # Should not raise
         validate_file_path(
-            "C:\\Users\\me\\models\\test.std", allowed_extensions=frozenset({".std"}), method_name="Test"
+            "C:\\Users\\me\\models\\test.std",
+            allowed_extensions=frozenset({".std"}),
+            method_name="Test",
+            allowed_dirs=_ALLOWED,
         )
 
     def test_case_insensitive_extension(self):
         # .STD should also pass
-        validate_file_path("C:\\models\\TEST.STD", allowed_extensions=frozenset({".std"}), method_name="Test")
+        validate_file_path(
+            "C:\\models\\TEST.STD", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+        )
 
     def test_case_insensitive_protected_dir(self):
         with pytest.raises(ValueError, match="protected"):
-            validate_file_path("C:\\WINDOWS\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\WINDOWS\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_null_byte_rejected(self):
         with pytest.raises(ValueError, match="Null bytes"):
             validate_file_path(
-                "C:\\models\\safe.std\x00.exe", allowed_extensions=frozenset({".std"}), method_name="Test"
+                "C:\\models\\safe.std\x00.exe",
+                allowed_extensions=frozenset({".std"}),
+                method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_forward_slash_traversal_rejected(self):
@@ -596,62 +839,90 @@ class TestValidateFilePathUnit:
                 "C:/models/../../Windows/f.std",
                 allowed_extensions=frozenset({".std"}),
                 method_name="Test",
+                allowed_dirs=_ALLOWED,
             )
 
     def test_trailing_spaces_in_extension(self):
         # Windows strips trailing spaces; "file.std   " becomes "file.std" — must not bypass checks
         with pytest.raises(ValueError, match="extensions"):
-            validate_file_path("C:\\models\\file.exe ", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\models\\file.exe ",
+                allowed_extensions=frozenset({".std"}),
+                method_name="Test",
+                allowed_dirs=_ALLOWED,
+            )
 
     def test_trailing_dot_rejected(self):
         # "file.std." → os.path.splitext yields extension ".", which is not in the allowlist
         with pytest.raises(ValueError, match="extensions"):
-            validate_file_path("C:\\models\\file.std.", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\models\\file.std.",
+                allowed_extensions=frozenset({".std"}),
+                method_name="Test",
+                allowed_dirs=_ALLOWED,
+            )
 
     def test_mixed_case_extension_std(self):
         # .Std (mixed case) should pass
-        validate_file_path("C:\\models\\test.Std", allowed_extensions=frozenset({".std"}), method_name="Test")
+        validate_file_path(
+            "C:\\models\\test.Std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+        )
 
     def test_trailing_dot_directory_does_not_bypass_protected_dir(self):
         # Windows trims the trailing dot, so this resolves into the real C:\Windows.
         with pytest.raises(ValueError, match="protected"):
-            validate_file_path("C:\\Windows.\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\Windows.\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_trailing_space_directory_does_not_bypass_protected_dir(self):
         with pytest.raises(ValueError, match="protected"):
-            validate_file_path("C:\\Windows \\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\Windows \\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_short_name_rejected(self):
         with pytest.raises(ValueError, match="short names"):
-            validate_file_path("C:\\PROGRA~1\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:\\PROGRA~1\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_environment_variable_rejected(self):
         with pytest.raises(ValueError, match="Environment variables"):
-            validate_file_path("%WINDIR%\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "%WINDIR%\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_drive_relative_path_rejected(self):
         # "C:models\f.std" is relative to the drive's current directory, not absolute.
         with pytest.raises(ValueError, match="absolute"):
-            validate_file_path("C:models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "C:models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_rooted_path_without_drive_rejected(self):
         with pytest.raises(ValueError, match="absolute"):
-            validate_file_path("\\models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path(
+                "\\models\\f.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+            )
 
     def test_forward_slash_absolute_path_passes(self):
-        validate_file_path("C:/models/test.std", allowed_extensions=frozenset({".std"}), method_name="Test")
+        validate_file_path(
+            "C:/models/test.std", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED
+        )
 
     def test_extension_optional_allows_bare_name(self):
         validate_file_path(
             "C:\\exports\\view",
             allowed_extensions=frozenset({".bmp"}),
             method_name="Test",
+            allowed_dirs=_ALLOWED,
             extension_optional=True,
         )
 
     def test_whitespace_only_rejected(self):
         with pytest.raises(ValueError, match="non-empty"):
-            validate_file_path("   ", allowed_extensions=frozenset({".std"}), method_name="Test")
+            validate_file_path("   ", allowed_extensions=frozenset({".std"}), method_name="Test", allowed_dirs=_ALLOWED)
 
 
 class TestUNCPathBlocking:
@@ -671,6 +942,14 @@ class TestUNCPathBlocking:
     def test_device_path_unc_blocked_on_validated_method(self, proxy):
         with pytest.raises(ValueError, match="UNC"):
             proxy.OpenSTAADFile("\\\\?\\UNC\\server\\share\\model.std")
+
+    @pytest.mark.parametrize("path", [r"/\server\share\model.std", r"\/server\share\model.std"])
+    def test_mixed_separator_unc_rejected_before_resolution(self, proxy, path: str):
+        with (
+            patch.object(Path, "resolve", side_effect=AssertionError("Must not resolve a network path")),
+            pytest.raises(ValueError, match="UNC"),
+        ):
+            proxy.OpenSTAADFile(path)
 
 
 class TestAllowedAccess:
@@ -700,7 +979,7 @@ class TestPlainOpenSTAADPySubApiWrapping:
 
     @pytest.fixture
     def plain_proxy(self, plain_root):
-        return COMProxy(plain_root)
+        return COMProxy(plain_root, _ALLOWED)
 
     @pytest.mark.parametrize(
         "sub_api_name",
@@ -728,6 +1007,12 @@ class TestPlainOpenSTAADPySubApiWrapping:
         assert isinstance(design_params["_raw"], COMProxy)
         assert design_params["_raw"] is not plain_root.Design.raw_design_params
 
+    @pytest.mark.parametrize("container", [list, tuple, set, frozenset, dict.fromkeys])
+    def test_opaque_items_in_returned_containers_are_wrapped(self, container):
+        wrapped = _maybe_wrap(container([FakeRawDesignParams()]), _ALLOWED)
+
+        assert all(isinstance(item, COMProxy) for item in wrapped)
+
     def test_plain_property_database_folder_setter_is_not_exposed(self, plain_root, plain_proxy):
         with pytest.raises(AttributeError, match="not allowed"):
             plain_proxy.Property.SetStandardProfileDBFolder("C:\\profiles")
@@ -746,7 +1031,159 @@ class TestImmutability:
         with pytest.raises(AttributeError, match="cannot delete"):
             del proxy.GetSTAADFile
 
+    def test_method_wrapper_setattr_blocked(self, proxy):
+        method = proxy.OpenSTAADFile
+        with pytest.raises(AttributeError, match="cannot set"):
+            method._rule = None
+
+    def test_method_wrapper_delattr_blocked(self, proxy):
+        method = proxy.OpenSTAADFile
+        with pytest.raises(AttributeError, match="cannot delete"):
+            del method._rule
+
 
 class TestRepr:
     def test_repr(self, proxy):
         assert "sandbox COM proxy" in repr(proxy)
+
+    def test_method_repr(self, proxy):
+        assert repr(proxy.OpenSTAADFile) == "<sandbox COM method 'OpenSTAADFile'>"
+
+
+class com_error(Exception):
+    """Stand-in for pywintypes.com_error."""
+
+
+class NativeError(Exception):
+    """Product exception type that must not reach sandbox code."""
+
+
+class UnprintableError(Exception):
+    def __str__(self):
+        raise RuntimeError("no message")
+
+
+class FakeNativeApi:
+    """Native object whose methods fail in the ways real COM and openstaadpy code does."""
+
+    def __init__(self):
+        self.Geometry = FakeGeometry()
+
+    def ReadMissing(self):
+        return self.missing  # pyright: ignore[reportAttributeAccessIssue]
+
+    def RaiseComError(self):
+        raise com_error(-2147352567, "Exception occurred.", (0, "STAAD", "boom", None, 0, -1), None)
+
+    def RaiseNativeWithRawArg(self):
+        raise NativeError(self)
+
+    def RaiseKeyErrorWithRawArg(self):
+        raise KeyError(self)
+
+    def RaisePlainValueError(self):
+        raise ValueError("bad value", 3)
+
+    def RaiseUnicodeDecodeError(self):
+        return b"\xff".decode("utf-8")
+
+    def RaiseUnprintable(self):
+        raise UnprintableError(self)
+
+
+class TestExceptionBoundary:
+    """Exceptions leaving a proxy must not carry native objects or native exception types."""
+
+    @pytest.fixture
+    def native(self):
+        return FakeNativeApi()
+
+    @pytest.fixture
+    def native_proxy(self, native):
+        return COMProxy(native, _ALLOWED)
+
+    @staticmethod
+    def _raise(action):
+        try:
+            action()
+        except Exception as exc:
+            error = exc
+        else:
+            pytest.fail("expected the proxy to raise")
+        assert error.__context__ is None
+        assert error.__cause__ is None
+        return error
+
+    def test_missing_root_attribute_obj_is_proxy(self, native_proxy):
+        error = self._raise(lambda: native_proxy.DoesNotExist)
+        assert type(error) is AttributeError
+        assert error.obj is native_proxy
+
+    def test_missing_sub_api_attribute_obj_is_proxy(self, native_proxy):
+        geometry = native_proxy.Geometry
+        error = self._raise(lambda: geometry.Missing)
+        assert type(error) is AttributeError
+        assert error.obj is geometry
+
+    def test_missing_method_wrapper_attribute_obj_is_wrapper(self, native_proxy):
+        method = native_proxy.ReadMissing
+        error = self._raise(lambda: method.Missing)
+        assert type(error) is AttributeError
+        assert error.obj is method
+
+    def test_method_reading_missing_attribute_has_no_obj(self, native, native_proxy):
+        error = self._raise(native_proxy.ReadMissing)
+        assert type(error) is AttributeError
+        assert error.obj is None
+        assert error.obj is not native
+
+    def test_com_error_becomes_plain_exception(self, native_proxy):
+        error = self._raise(native_proxy.RaiseComError)
+        assert type(error) is Exception
+        assert error.args == (
+            "com_error: (-2147352567, 'Exception occurred.', (0, 'STAAD', 'boom', None, 0, -1), None)",
+        )
+
+    def test_product_exception_args_become_plain_text(self, native_proxy):
+        error = self._raise(native_proxy.RaiseNativeWithRawArg)
+        assert type(error) is Exception
+        assert len(error.args) == 1
+        assert type(error.args[0]) is str
+        assert error.args[0].startswith("NativeError: <")
+
+    def test_builtin_exception_with_raw_arg_keeps_type_but_not_arg(self, native_proxy):
+        error = self._raise(native_proxy.RaiseKeyErrorWithRawArg)
+        assert type(error) is KeyError
+        assert len(error.args) == 1
+        assert type(error.args[0]) is str
+
+    def test_builtin_exception_with_plain_args_is_copied_as_is(self, native_proxy):
+        error = self._raise(native_proxy.RaisePlainValueError)
+        assert type(error) is ValueError
+        assert error.args == ("bad value", 3)
+
+    def test_unicode_error_uses_base_type(self, native_proxy):
+        error = self._raise(native_proxy.RaiseUnicodeDecodeError)
+        assert type(error) is UnicodeError
+        assert error.args[0].startswith("UnicodeDecodeError: ")
+
+    def test_unprintable_message_is_replaced(self, native_proxy):
+        error = self._raise(native_proxy.RaiseUnprintable)
+        assert type(error) is Exception
+        assert error.args == ("UnprintableError: <unprintable message>",)
+
+    @pytest.mark.parametrize(
+        ("call", "kind", "match"),
+        [
+            (lambda p: p.SaveAs("C:\\Windows\\payload.std"), ValueError, "protected system directory"),
+            (lambda p: p.SaveAs("C:\\other\\payload.std"), ValueError, "outside the allowed directories"),
+            (lambda p: p.OpenSTAADFile("C:\\models\\a.txt"), ValueError, "only allows files with extensions"),
+            (lambda p: p.Property.SetStandardProfileDBFolder("C:\\x"), AttributeError, "not allowed in the sandbox"),
+            (lambda p: p._com_obj, AttributeError, "not allowed on COM objects"),
+            (lambda p: p.OpenSTAADFile._rule, AttributeError, "not allowed on COM methods"),
+        ],
+    )
+    def test_sandbox_errors_keep_type_and_message(self, proxy, call, kind, match):
+        error = self._raise(lambda: call(proxy))
+        assert type(error) is kind
+        assert re.search(match, str(error))

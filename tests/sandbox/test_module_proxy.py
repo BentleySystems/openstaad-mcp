@@ -111,6 +111,21 @@ class TestEmptyAllowedSet:
             _ = proxy.dumps
 
 
+class TestExceptionBoundary:
+    """A failed lookup on the module must not expose the raw module via ``AttributeError.obj``."""
+
+    def test_allowed_name_missing_from_module_does_not_leak_module(self):
+        proxy = ModuleProxy(json, frozenset({"dumps", "does_not_exist"}))
+
+        with pytest.raises(AttributeError) as info:
+            _ = proxy.does_not_exist
+
+        assert info.value.obj is proxy
+        assert info.value.obj is not json
+        assert info.value.__context__ is None
+        assert info.value.__cause__ is None
+
+
 class TestModuleGraphTraversal:
     """Ensure module-graph traversal attacks are blocked."""
 

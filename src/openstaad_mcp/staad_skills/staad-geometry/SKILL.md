@@ -1,6 +1,6 @@
 ﻿---
 name: staad-geometry
-description: 'Use when creating, querying, modifying, or selecting structure geometry: nodes, beams, plates, solids, groups. Covers: AddNode, AddBeam, AddPlate (4 int args not a list), AddSolid, AddMultipleNodes/Beams/Plates, CreateNode/CreateBeam with explicit IDs, shared element ID sequence (beams+plates+solids share one counter — never assume IDs start at 1), GetBeamList, GetNodeList, GetPlateList, GetNodeCoordinates, GetMemberIncidence, SelectBeam, SelectMultipleBeams, ClearMemberSelection, groups (CreateGroupEx, UpdateGroup), SplitBeam, MergeBeams, IntersectBeams, GetIntersectBeamsCount, BreakBeamsAtSpecificNodes, GetCountOfBreakableBeamsAtSpecificNodes, SetPID, GetPID, SetFlagForHiddenEntities, GetFlagForHiddenEntities, SetCheckForIdenticalEntity, DeleteBeam/Node/Plate/Solid, DeleteGroup, DeletePhysicalMember, RemoveParametricSurfaceMesh, translational repeat, parametric surfaces, physical members, unique IDs, floor functions (GetFloorLevels, GetFloorNodesAtLevel, GetFloorBeamsAtLevel, IdentifyFloorBoundariesFromNodes, GetFloorBoundaryNodesByIndex, GetFloorBoundaryBeamsByIndex, GetFloorBoundaryAreaByIndex). Requires staad-core.'
+description: 'Use when creating, querying, modifying, or selecting structure geometry: nodes, beams, plates, solids, groups, physical members, parametric surfaces, floors. Covers add/split/merge/intersect/delete, selection, and the shared beam/plate/solid ID counter. Requires staad-core.'
 ---
 
 # STAAD.Pro Geometry Modeling
@@ -123,7 +123,7 @@ Selections are additive — **always clear before starting a new selection**.
 
 `Select*` returns `bool` (`True` = OK), `SelectMultiple*`/`Clear*` return `None` on success. Query functions return a `tuple` of IDs (empty `()` when nothing is selected).
 
-`Clear*Selection()` empties the entire accumulated selection (verified live across multiple `SelectBeam`/`SelectMultipleBeams` calls) — but it raises (e.g. `OsNoBeamSelected`) if the selection is already empty, so guard the call. See [select-members.py](./scripts/select-members.py) for a `reset_member_selection()` helper.
+`Clear*Selection()` empties the entire accumulated selection (verified live across multiple `SelectBeam`/`SelectMultipleBeams` calls) — but it raises (e.g. `OsNoBeamSelected`) if the selection is already empty, so guard the call. See [select-members.py](./references/select-members.py) for a `reset_member_selection()` helper.
 
 ### Groups
 
@@ -218,6 +218,12 @@ selected_ids = geo.GetSelectedPhysicalMembers()
 analytical_count = geo.GetAnalyticalMemberCountForPhysicalMember(physicalMemberId)
 analytical_ids = geo.GetAnalyticalMembersForPhysicalMember(physicalMemberId)
 
+# Incidence & node topology
+start_node, end_node = geo.GetPMemberIncidence(physicalMemberId)   # end nodes of the whole physical member
+pm_ids, start_nodes, end_nodes = geo.GetAllPMemberIncidences()     # three parallel lists; returns a bare [] (NOT a 3-tuple) when there are no physical members — check GetPhysicalMemberCount() first or unpacking raises
+n_count = geo.GetNodeCountForPMember(physicalMemberId)             # all nodes along the member (ends + intermediate); silent int — never raises, can return a raw negative error code
+node_ids = geo.GetAllNodeNosForPMember(physicalMemberId)           # node numbers along the member; silently returns [] whenever the node count is <= 0 (including unknown IDs) — it does NOT raise for a bad physicalMemberId
+
 geo.DeletePhysicalMember(physicalMemberId)
 ```
 
@@ -247,15 +253,15 @@ unique_str_id, n1, n2, n3, n4, n5, n6, n7, n8 = geo.GetSolidIncidence_CIS2(solid
 ```
 
 ## Examples
-- [portal-frame.py](./scripts/portal-frame.py) — create a simple portal frame with supports
-- [add-beam.py](./scripts/add-beam.py) — add a single beam between two new nodes
-- [add-plate.py](./scripts/add-plate.py) — create quad and triangular plates (shows the `0` triangle convention)
-- [select-members.py](./scripts/select-members.py) — select single and multiple beams
+- [portal-frame.py](./references/portal-frame.py) — create a simple portal frame with supports
+- [add-beam.py](./references/add-beam.py) — add a single beam between two new nodes
+- [add-plate.py](./references/add-plate.py) — create quad and triangular plates (shows the `0` triangle convention)
+- [select-members.py](./references/select-members.py) — select single and multiple beams
 
 ## Gotchas
-- **Triangle plates use `0` as a sentinel:** all plate functions always take exactly 4 node arguments; `0` tells STAAD the slot is empty (i.e., this is a 3-node element). See [add-plate.py](./scripts/add-plate.py) for a full example.
+- **Triangle plates use `0` as a sentinel:** all plate functions always take exactly 4 node arguments; `0` tells STAAD the slot is empty (i.e., this is a 3-node element). See [add-plate.py](./references/add-plate.py) for a full example.
 - `AddPlate` takes 4 separate int arguments, NOT a list — `geo.AddPlate(n1, n2, n3, n4)` not `geo.AddPlate([n1,n2,n3,n4])`
 - After adding geometry in the same script, call `staad.SetSilentMode(True)` → `staad.SaveModel(True)` → `staad.SetSilentMode(False)` before assigning properties, supports, or loads — do NOT use `UpdateStructure()` (it discards unsaved in-memory geometry)
 - Always use `geo` (OSGeometry) for selections — do NOT use `OSView.SelectByItemList`
 - Beams, plates, and solids share one ID counter — never assume IDs start at 1 per type
-- `ClearMemberSelection()` (and the node/plate/solid equivalents) empties the whole accumulated selection in one call, but raises `OsNoBeamSelected`/equivalent if the selection is already empty — never call it unconditionally; wrap it in `try: geo.ClearMemberSelection() except Exception: pass`, or check `GetSelectedBeams()` first. See [select-members.py](./scripts/select-members.py)'s `reset_member_selection()` for the reliable pattern
+- `ClearMemberSelection()` (and the node/plate/solid equivalents) empties the whole accumulated selection in one call, but raises `OsNoBeamSelected`/equivalent if the selection is already empty — never call it unconditionally; wrap it in `try: geo.ClearMemberSelection() except Exception: pass`, or check `GetSelectedBeams()` first. See [select-members.py](./references/select-members.py)'s `reset_member_selection()` for the reliable pattern

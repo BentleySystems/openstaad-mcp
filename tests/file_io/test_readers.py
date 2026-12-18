@@ -1,8 +1,10 @@
 """Tests for CSV and XLSX readers: encoding, dialect, limits, header detection, summaries."""
 
 import csv
+import zipfile
 from pathlib import Path
 
+import defusedxml
 import pytest
 
 from openstaad_mcp.file_io import CSVReader, XLSXReader, get_input_data, read_input_file
@@ -327,14 +329,10 @@ class TestDefusedXML:
     """Verify that defusedxml is active alongside openpyxl."""
 
     def test_defusedxml_installed(self):
-        import defusedxml
-
         assert defusedxml is not None
 
     def test_corrupted_xml_rejected(self, tmp_path: Path):
         """An xlsx with invalid/malicious XML content is rejected."""
-        import zipfile
-
         p = tmp_path / "bomb.xlsx"
         with zipfile.ZipFile(p, "w") as zf:
             zf.writestr("[Content_Types].xml", "<?xml version='1.0'?><bad/>")

@@ -1,6 +1,6 @@
 ﻿---
 name: staad-properties
-description: "Use when assigning section profiles to beams, plate thickness, materials, creating prismatic or tapered sections, or defining member specs (releases, truss, tension, compression, cable, inactive, offset). Covers: CreateBeamPropertyFromTable (country codes), CreateAngle/Channel/Tube/Pipe/TeePropertyFromTable, CreateBeamPropertyFromTableEx, CreatePrismaticRectangle/Circle/Tee/GeneralProperty, CreateTaperedIProperty/TaperedTubeProperty, CreatePlateThicknessProperty (list of 4 floats), AssignBeamProperty, AssignPlateThickness, CreateIsotropicMaterial/Steel/Concrete/Aluminum/Timber, GetMaterialPropertyCount, GetIsotropicMaterialProperties, GetOrthotropic2D/3DMaterialProperties, AssignMaterialToMember/Plate/Solid, CreateMemberReleaseSpec, CreateMemberPartialReleaseSpec, CreateMemberTrussSpec, CreateMemberTensionSpec, CreateMemberCompressionSpec, CreateMemberInactiveSpec, CreateMemberOffsetSpec, CreateMemberFireProofingSpec, CreateElementPlaneStressSpec, CreateElementOffsetSpec, CreateElementIgnoreInplaneRotnSpec, CreateElementNodeReleaseSpec, AssignBetaAngle, GetBeamProperty, GetSectionPropertyList, GetBeamSectionPropertyTypeNo, CreateUPTTable (user provided tables), AddUPTPropertyWIDEFLANGE/CHANNEL/ANGLE/DOUBLEANGLE/TEE/PIPE/TUBE/ISECTION/PRISMATIC/GENERAL, CreatePropertyFromUserTable, CreateMemberAttribute, AssignMemberAttribute, GetMemberListByAttribute, GetElementListByAttribute, deleting/removing properties and specs (DeleteProperty, DeleteMemberSpec, DeleteMemberReleaseSpec, RemovePropertyFromBeam/Plate, RemoveMemberOffsetSpecFromBeam, RemoveMaterialFromBeam/Plate/Solid, DeleteMaterial, RemoveElementPlaneStressSpecFromPlate, RemoveUPTTable, DeleteMemberAttribute), control/dependent joint (rigid link) relations (AddControlDependentRelation, DeleteAllControlDependentRelations); documents which Property functions raise OsErrorBase exceptions versus which return a silent bool/int that must be checked. Requires staad-core."
+description: "Use when assigning section profiles, plate thickness, or materials; creating prismatic, tapered, composite, or user-table sections; or defining member/element specs (releases, truss, tension, compression, offsets), beta angles, attributes, or rigid links. Notes which calls raise vs return a status. Requires staad-core."
 ---
 
 # STAAD.Pro Properties & Materials
@@ -386,6 +386,10 @@ prop.AddUPTPropertyWIDEFLANGEUNEQUAL(table_id, name, profile_spec_list)  # asymm
 prop.RemovePropertyFromUPTTable(table_id, section_name)
 ```
 
+CFST composite properties can also be built from UPT Tube/Pipe sections via
+`CreateTubePropertyFromUPTTableComposite` / `CreatePipePropertyFromUPTTableComposite` — see the CFST block
+under Niche/advanced creation functions below (signature and arg-order trap noted there).
+
 Querying sections within a UPT table:
 ```python
 count = prop.GetUserProvidedTableSectionCount(table_id)
@@ -403,7 +407,7 @@ table_no     = prop.GetSectionTableNo(beam_id)
 prop_type_no = prop.GetBeamSectionPropertyTypeNo(beam_id)   # e.g. 610=BEAM ST, 630=CHANNEL ST, 640=ANGLE ST — see PROPERTY_CODES.md "Section Property Type Numbers" for the full table
 alpha_rad    = prop.GetAlphaAngleForSection(section_property_id)   # angle between principal and geometric axis
 cy, cz       = prop.GetCentroidLocationForSection(section_property_id)
-section_type, prop_values = prop.GetBeamSectionPropertyValuesEx(beam_id)  # float list, meaning keyed by prop_type_no
+section_type, prop_values = prop.GetBeamSectionPropertyValuesEx(beam_id)  # float list, meaning keyed by prop_type_no — per-type parameter order: PROPERTY_CODES.md "Section Property Type Numbers"
 
 is_standard  = prop.IsStandardDatabaseSection(section_property_id)  # False for UPT/prismatic/tapered sections
 db_name      = prop.GetStandardSectionDatabaseName(section_property_id)   # empty string if not a standard-database section
@@ -416,9 +420,9 @@ default_folder = prop.GetDefaultStandardProfileDBFolder() # factory-default prof
 ```python
 ref_no       = prop.GetBeamSectionPropertyRefNo(beam_id)      # section property reference number for a beam
 country      = prop.GetSectionPropertyCountry(sec_ref_no)
-width, depth, ax, ay, az, ix, iy, iz, tf, tw = prop.GetSectionPropertyValues(prof_type)      # Assign Profile types only (0=Angle,1=DoubleAngle,2=Beam,3=Column,4=Channel)
-prop_type, values = prop.GetSectionPropertyValuesEx(section_property_id)                     # general section, float list keyed by prop_type
-value_count = prop.GetCountofSectionPropertyValuesEx(section_property_id)
+width, depth, ax, ay, az, ix, iy, iz, tf, tw = prop.GetSectionPropertyValues(section_property_id)
+prop_type, values = prop.GetSectionPropertyValuesEx(section_property_id)                     # general section, float list keyed by prop_type — per-type parameter order: PROPERTY_CODES.md "Section Property Type Numbers"
+value_count = prop.GetCountofSectionPropertyValuesEx()   # takes NO args — returns buffer capacity, not the per-section value count
 member_spec_code = prop.GetMemberSpecCode(member_id)   # 0=Truss,1=Tension-only,2=Compression-only,3=Cable-only,4=Joist,-1=Other
 ```
 `GetCountryTableNo`/`GetSectionTableNo` return `0` for sections not sourced from a country database (prismatic, tapered, UPT) — this is expected, not an error.
@@ -457,6 +461,19 @@ prop.UpdatePropertiesToDesignSection()   # commits SELECT MEMBER design results 
 prop.CreateAssignProfileProperty(profile_type)   # 0=Angle,1=DoubleAngle,2=Beam,3=Column,4=Channel — "assign profile" (no fixed properties, evaluated per-country at analysis time)
 prop.CreateBeamPropertyFromTableComposite(country_code, section_name, spec_type, additional_spec_list)          # composite deck sections (spec_type -1 to 12, e.g. 6=CM)
 prop.CreateBeamPropertyFromTableWithCoverPlates(country_code, section_name, spec_type, additional_spec_list)    # cover-plated sections (spec_type 7=TC, 8=BC, 9=TB)
+
+# CFST (Concrete Filled Steel Tube/Pipe) composite sections — THREE section sources, NOT interchangeable; what the user names decides the variant
+# (full decision rule, error signatures and validation workflow: see the CFST Gotcha):
+#   "<Country> Legacy" (e.g. "American Legacy")  → LEGACY country tables → integer country_code (American Legacy=1, Indian Legacy=10, … PROPERTY_CODES.md)
+#   any catalog label with a parenthesised suffix (e.g. "US (AISC 2023)", "India (IS 2023)", "Tata Structura (2024)", "Australia Cold Formed (OneSteel)") → STANDARD .DB3 catalog → string database_name = label + ".DB3"
+#   a section added to the model's own UPT table (AddUPTPropertyTUBE/AddUPTPropertyPIPE) → UPT variant → integer table_id of that UPT table
+# core_material_name = existing infill material, e.g. "CONCRETE". Legacy/Standard pack the composite spec as additional_spec_list = [MR modular ratio, method 1=CS (compressive strength)/2=EQ (elastic modulus), include_MR 0/1]; the UPT variant takes the SAME three values as flat args in a DIFFERENT order: (spec_method, include_MR, MR)
+prop.CreateTubePropertyFromTableComposite(country_code, section_name, spec_type, additional_spec_list, core_material_name, th, wt, dt)  # rectangular HSS/Tube; spec_type 6=CM table, -1=user-defined (then th/wt/dt, else pass 0.0) — e.g. American Legacy HSS: (1, "HSST22X22X0.875", 6, [10.0, 2, 1], "CONCRETE", 0.0, 0.0, 0.0)
+prop.CreatePipePropertyFromTableComposite(country_code, section_name, spec_type, additional_spec_list, core_material_name, od, idia)    # round HSS/Pipe (CHS); spec_type 6 or -1 (then outside/inside dia, else pass 0.0) — e.g. Indian Legacy: (10, "PIP213L", 6, [9.2, 2, 1], "CONCRETE", 0.0, 0.0)
+prop.CreateTubePropertyFromStandardTableComposite(database_name, table_name, section_name, 6, additional_spec_list, core_material_name)  # spec_type must be 6, no user-defined mode — e.g. ("US (AISC 2023).DB3", "HSS Rectangle", "HSS24X12X.750", 6, [9.2, 1, 0], "CONCRETE") or ("India (IS 2023).DB3", "RHS", "RHS 50x25x2.9", 6, [10.0, 2, 1], "CONCRETE")
+prop.CreatePipePropertyFromStandardTableComposite(database_name, table_name, section_name, 6, additional_spec_list, core_material_name)  # as above — e.g. (..., "HSS ROUND", "HSS20X.500", ...)
+prop.CreateTubePropertyFromUPTTableComposite(table_id, section_name, core_material_name, spec_method, include_MR, MR)  # UPT Tube section; include_MR/MR only used when spec_method=2 (EQ) — e.g. (2, "UPT_TUBE_CM_1", "CONCRETE", 2, 1, 9.2)
+prop.CreatePipePropertyFromUPTTableComposite(table_id, section_name, core_material_name, spec_method, include_MR, MR)  # UPT Pipe section — e.g. (2, "UPT_PIPE_CM_1", "CONCRETE", 2, 1, 9.2)
 prop.CreateParametricSurfaceThicknessProperty(node_thickness_list)  # per-node thickness for parametric (non-planar) surfaces
 table_id = prop.CreateUPTTableEx(table_ref_id, table_type)   # explicit table number ID instead of auto-assigned (table_type: 1=WideFlange, 2=Channel, 3=Angle, ... see CreateUPTTable)
 sec_id = prop.CreatePropertyFromUPTTable(table_reference_id, section_name)  # alt UPT-scoped variant of CreatePropertyFromUserTable
@@ -492,16 +509,23 @@ stress_z, stress_y = prop.GetUptGeneralStressLocationPoints(table_reference_id, 
 
 ## Examples
 
-- [assign-beam-sections.py](./scripts/assign-beam-sections.py) — create and assign a W-section
-- [assign-plate-thickness.py](./scripts/assign-plate-thickness.py) — assign plate thickness
-- [create-floor-plates.py](./scripts/create-floor-plates.py) — create plates and assign thickness
-- [assign-element-specs.py](./scripts/assign-element-specs.py) — create and assign element plane-stress and offset specs
+- [assign-beam-sections.py](./references/assign-beam-sections.py) — create and assign a W-section
+- [assign-plate-thickness.py](./references/assign-plate-thickness.py) — assign plate thickness
+- [create-floor-plates.py](./references/create-floor-plates.py) — create plates and assign thickness
+- [assign-element-specs.py](./references/assign-element-specs.py) — create and assign element plane-stress and offset specs
 
 ## Gotchas
 
 - `CreatePlateThicknessProperty` takes a **list of 4 floats**, one value per corner — not a single scalar
 - `AssignBeamProperty` returns a plain `bool` and **never raises** — a failed assignment looks identical to a no-op unless you check the return value and confirm with `GetBeamSectionName(bid)`. The same applies to `AssignMemberSpecToBeam`, `RemovePropertyFromBeam`, `RemoveMaterialFromBeam`, the `RemoveMember*SpecFromBeam`/`RemoveElement*SpecFromPlate` family, `AddControlDependentRelation`, and most `AddUPTProperty*` functions
 - Always retrieve actual IDs via `GetBeamList()` / `GetPlateList()` before assigning — never assume IDs start at 1
+- **CFST composite: the legacy (`...FromTableComposite`), standard (`...FromStandardTableComposite`) and UPT (`...FromUPTTableComposite`) variants read three DIFFERENT section sources** — a section name usually exists in only one of them, and what the user names decides the variant. Never mix identifiers across the three systems:
+  - **Decision rule**: label contains "Legacy" (e.g. "American Legacy", "Indian Legacy" — STAAD.Pro's UI labels for the legacy country tables) → legacy variant with the matching integer `country_code` (American Legacy=1, British Legacy=3, Indian Legacy=10, … see PROPERTY_CODES.md). Label has a parenthesised suffix (standard body/year or manufacturer edition — e.g. "US (AISC 2023)", "India (IS 2023)", "Tata Structura (2024)", "Jindal (2025)", "SAIL (2024)", "Australia Cold Formed (OneSteel)"; verified against the installed profile folder) or ends in ".DB3" → standard variant with `database_name` = the exact label + `".DB3"`. Do NOT map a catalog's country word to a legacy `country_code` — "India (IS 2023)" is not country 10. The user references their own/user-defined/UPT section (one added via `AddUPTPropertyTUBE`/`AddUPTPropertyPIPE`, not a database section) → UPT variant with that table's integer `table_id`. If the user gave no database at all: check the model's existing sections (`IsStandardDatabaseSection(sid)`; when `True`, `GetStandardSectionDatabaseName(sid)`/`GetStandardSectionTableName(sid)` return the exact strings to pass) → standard variant; otherwise validate the section name with `GetShapeCode` against the likely country → legacy variant.
+  - **Legacy variant** (`CreateTubePropertyFromTableComposite` / `CreatePipePropertyFromTableComposite`): integer `country_code` plus the legacy section names used by every other `Create*PropertyFromTable` function (e.g. American `"HSST22X22X0.875"`, Indian `"TUB25252.6"`/`"PIP213L"`). Validate the name with `GetShapeCode(country_code, name)` before creating. This is the ONLY variant with a user-defined mode (`spec_type=-1` + explicit TH/WT/DT or OD/ID). Confirmed live (2026-12-04): `GetShapeCode(1, "HSST22X22X0.875")` resolves the American Legacy section and the code-block example creates successfully.
+  - **Standard variant** (`CreateTubePropertyFromStandardTableComposite` / `CreatePipePropertyFromStandardTableComposite`): `.DB3` catalogs under `GetStandardProfileDBFolder()` — all-string identifiers, and `table_name`/`section_name` must match the section browser exactly, spaces included (e.g. `"HSS Rectangle"`/`"HSS ROUND"`, `"RHS"`, `"RHS 50x25x2.9"`). `spec_type` must be `6`; no user-defined mode. There is **no API to enumerate** standard-database names, tables or sections. Both code-block examples confirmed live (2026-12-04).
+  - **`GetShapeCode`/`GetSTAADProfileName`/`GetPublishedProfileName` know ONLY the legacy country tables.** Calling them with a standard-catalog section name raises `[-1] General error` — confirmed live (2026-12-04): `GetShapeCode(10, "RHS 50x25x2.9")` and `GetShapeCode(1, "HSS24X12X.750")` both raise it while those sections create fine through the Standard variant. The error means "not a legacy section", NOT "section doesn't exist". Never use them to validate a standard-database request, and never conclude from their failure that the section is invalid.
+  - **`OsProfileDataNotFound: [-6005] Profile data not found` from the Standard variant means wrong identifiers, not a missing section.** With a "… Legacy" label or a legacy-style section name you picked the wrong system — retry with the legacy variant (confirmed live 2026-12-04: passing "American Legacy" as `database_name` with a valid section name raises exactly this). With a genuine standard-catalog label, the strings are misspelled — ask the user for the exact spelling from STAAD.Pro's section database browser instead of retrying guesses.
+  - **UPT variant** (`CreateTubePropertyFromUPTTableComposite` / `CreatePipePropertyFromUPTTableComposite`): sources the steel shell from a section added to the model's own UPT Tube/Pipe table (`AddUPTPropertyTUBE`/`AddUPTPropertyPIPE`) — integer `table_id` plus the exact `section_name` it was added under. Validate the name with `GetUserProvidedTableSectionList(table_id)` before creating. Takes the composite spec as **flat args in a DIFFERENT order** than the other variants' `additional_spec_list` — the list variants pack `[MR, method, include_MR]`, the UPT variants take `(spec_method, include_MR, MR)` as separate trailing parameters. Like `CreatePropertyFromUPTTable`, they raise on failure (including on a `0` return) and never return `0` as a sentinel. Confirmed live (2026-12-08): both code-block examples create successfully (int property IDs; `GetSectionPropertyType` returns 705 tube / 704 pipe), `spec_method=1` (CS) also creates, and a nonexistent `section_name` raises `OsErrorBase: [-1] Unable to create tube property from User Provided Table (UPT) composite.` instead of returning `0`.
 - `GetMemberDesignSectionName(bid)` (on `staad.Output`, not `staad.Property`) raises an error when results are unavailable — use `prop.GetSectionPropertyName` for pre-analysis lookup
 - Built-in material names: `"STEEL"`, `"CONCRETE"`, `"ALUMINUM"` — case-sensitive
 - `CreateElementPlaneStressSpec()`/`CreateElementIgnoreInplaneRotnSpec()` can return spec ID `0` on success — don't treat `0` as a failure code for these (unlike most other `Create*` functions where `0` means failure)
@@ -515,5 +539,5 @@ stress_z, stress_y = prop.GetUptGeneralStressLocationPoints(table_reference_id, 
 - `GetIsotropicMaterialPropertiesAssigned(i)` returns **8** values leading with the material name and ending with a `bool` — `(name, E, poisson, G, density, alpha, damping, is_assigned)`
 - **`AssignBeamProperty` (via `CreateBeamPropertyFromTable`/etc.) silently drops the beam's existing material assignment** — it does not raise or warn. The member is left with no material, which only surfaces later as an analysis error (`ELASTIC MODULUS (E) NOT ENTERED FOR MEMBER/ELEMENT/SOLID NO. n`). Always call `prop.AssignMaterialToMember("STEEL", beam_ids)` again immediately after reassigning a section
 - `GetIsotropicMaterialProperties(i)`/`GetIsotropicMaterialPropertiesEx(i)` take a **material catalog index**, not a beam/member ID — passing a member ID silently returns a plausible-looking but unrelated material entry instead of erroring. Use `GetBeamMaterialName(beam_id)` to look up a member's material by ID
-- `CreateBeamPropertyFromTable`, `CreateAnglePropertyFromTable`, `CreatePropertyFromUserTable`, `CreatePropertyFromUPTTable` and the `CreatePrismatic*`/`CreateTapered*` family **raise** when creation fails — they never return `0` as a failure sentinel, so do not write `if prop_id == 0:` guards around them
+- `CreateBeamPropertyFromTable`, `CreateAnglePropertyFromTable`, `CreatePropertyFromUserTable`, `CreatePropertyFromUPTTable`, `CreateTubePropertyFromUPTTableComposite`, `CreatePipePropertyFromUPTTableComposite` and the `CreatePrismatic*`/`CreateTapered*` family **raise** when creation fails — they never return `0` as a failure sentinel, so do not write `if prop_id == 0:` guards around them
 - The internal error-code lookup only raises for **known** codes; an unrecognised negative code is swallowed and the call returns with unpopulated output values. Sanity-check suspicious results (all-zero properties, empty lists) rather than trusting "no exception" as proof of success

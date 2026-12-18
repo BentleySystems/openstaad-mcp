@@ -195,6 +195,10 @@ BLOCKED_ATTRS: frozenset[str] = frozenset(
         "tb_lineno",
         # Type hierarchy traversal
         "mro",
+        # str.format / format_map walk attributes of their arguments; blocked even uncalled
+        # (`f = "{0.x}".format`) so a reference cannot be smuggled into a later call.
+        "format",
+        "format_map",
         # pywin32 COM dispatch internals
         "_oleobj_",
         "_ApplyTypes_",

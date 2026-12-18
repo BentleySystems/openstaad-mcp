@@ -25,6 +25,7 @@ from openstaad_mcp.file_io.const import (
     TEMP_FILE_PREFIX,
 )
 from openstaad_mcp.file_io.path_validator import FileIOError
+from openstaad_mcp.file_io.validation import validate_return_value
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Base writer
@@ -38,7 +39,11 @@ class BaseWriter(abc.ABC):
         self.path = path
 
     def write(self, data: Any, *, overwrite: bool = False) -> dict[str, Any]:
-        """Validate, write atomically, and return a summary."""
+        """Validate, write atomically, and return a summary.
+
+        Validation (shape, limits, formula injection) runs here so every writer is safe on its own.
+        """
+        validate_return_value(self.path, data)
         if self.path.exists() and not overwrite:
             raise FileIOError("FILE_EXISTS", f"File already exists: {self.path}")
         _clean_stale_temps(self.path.parent)

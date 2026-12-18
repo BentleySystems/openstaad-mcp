@@ -1,0 +1,16 @@
+id: import-inside-def
+language: python
+message: Import statement found inside a function, method, or class body instead of module top-level.
+severity: error
+rule:
+  any:
+    - kind: import_statement
+    - kind: import_from_statement
+  inside:
+    kind: block
+    stopBy: end
+    inside:
+      any:
+        - kind: function_definition
+        - kind: class_definition
+      stopBy: end

@@ -5,11 +5,21 @@ RED phase — these tests define the expected behavior of
 ``validate_io_path`` before the implementation exists.
 """
 
+import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from openstaad_mcp.file_io.path_validator import FileIOError, parse_roots_to_dirs, validate_io_path
+from openstaad_mcp.file_io.path_validator import (
+    FileIOError,
+    is_within_allowed_dirs,
+    parse_roots_to_dirs,
+    validate_io_path,
+)
+
+if sys.platform == "win32":
+    import _winapi
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -104,15 +114,43 @@ class TestResolutionAndContainment:
 class TestUNCRejection:
     """Blocks network paths (UNC) to prevent NTLM relay."""
 
-    def test_backslash_unc(self, model_dir: Path):
-        with pytest.raises(FileIOError) as exc_info:
-            validate_io_path("\\\\server\\share\\file.csv", [model_dir], mode="read")
+    @pytest.mark.parametrize(
+        "path",
+        [
+            r"\\server\share\file.csv",
+            "//server/share/file.csv",
+            r"/\server\share\file.csv",
+            r"\/server\share\file.csv",
+            r"\\.\C:\file.csv",
+            r"\??\C:\file.csv",
+        ],
+    )
+    def test_rejected_before_resolution(self, model_dir: Path, path: str):
+        with (
+            patch.object(Path, "resolve", side_effect=AssertionError("Must not resolve a network or device path")),
+            pytest.raises(FileIOError, match="Network or device paths are not allowed") as exc_info,
+        ):
+            validate_io_path(path, [model_dir], mode="read")
         assert exc_info.value.code == "UNC_REJECTED"
 
-    def test_forward_slash_unc(self, model_dir: Path):
-        with pytest.raises(FileIOError) as exc_info:
-            validate_io_path("//server/share/file.csv", [model_dir], mode="read")
+    def test_resolved_unc_also_rejected(self, model_dir: Path):
+        with (
+            patch.object(Path, "resolve", return_value=Path("//server/share/file.csv")),
+            pytest.raises(FileIOError) as exc_info,
+        ):
+            validate_io_path(str(model_dir / "file.csv"), [model_dir], mode="read")
         assert exc_info.value.code == "UNC_REJECTED"
+
+    def test_unc_root_skipped_before_resolution(self, model_dir: Path):
+        local = model_dir / "data.csv"
+        remote_root = Path("//server/share")
+        with (
+            patch.object(Path, "resolve", return_value=local) as resolve,
+            pytest.raises(FileIOError) as exc_info,
+        ):
+            validate_io_path(str(local), [remote_root], mode="read")
+        assert exc_info.value.code == "PATH_OUTSIDE_ROOTS"
+        resolve.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +330,13 @@ class TestParseRootsToDirs:
         root = _RootWithStrUri("https://example.com/models")
         assert parse_roots_to_dirs([root]) == []
 
+    @pytest.mark.parametrize(
+        "uri",
+        ["file:////server/share", "file://server/share", "file:///%5Cserver/share"],
+    )
+    def test_unc_root_skipped(self, uri: str):
+        assert parse_roots_to_dirs([_RootWithStrUri(uri)]) == []
+
     def test_mixed_schemes_only_file_included(self, tmp_path: Path):
         roots = [
             _RootWithStrUri("https://example.com/ignored"),
@@ -315,3 +360,47 @@ class TestParseRootsToDirs:
         root = _RootWithStrUri("file:///home/user/my%20models")
         result = parse_roots_to_dirs([root])
         assert "my models" in str(result[0])
+
+
+# ---------------------------------------------------------------------------
+# is_within_allowed_dirs (shared with the sandbox COM proxy)
+# ---------------------------------------------------------------------------
+
+
+class TestIsWithinAllowedDirs:
+    _MODELS = (Path(r"C:\models"),)
+
+    @pytest.mark.parametrize(
+        "path",
+        [r"C:\models\a.std", r"C:\models\sub\a.std", r"C:\models", r"c:\MODELS\a.std", "C:/models/a.std"],
+    )
+    def test_inside(self, path):
+        assert is_within_allowed_dirs(path, self._MODELS)
+
+    @pytest.mark.parametrize(
+        "path",
+        [r"C:\models2\a.std", r"C:\models.\a.std", r"C:\other\a.std", r"D:\models\a.std", "C:\\"],
+    )
+    def test_outside(self, path):
+        assert not is_within_allowed_dirs(path, self._MODELS)
+
+    def test_any_allowed_dir_matches(self):
+        assert is_within_allowed_dirs(r"D:\exports\a.jpg", (Path(r"C:\models"), Path(r"D:\exports")))
+
+    def test_no_allowed_dirs(self):
+        assert not is_within_allowed_dirs(r"C:\models\a.std", ())
+
+    def test_unc_rejected_without_resolution(self):
+        with patch.object(Path, "resolve", side_effect=AssertionError("Must not resolve a network path")):
+            assert not is_within_allowed_dirs("//server/share/file.std", self._MODELS)
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+    def test_junction_escape_needs_the_resolved_check(self, tmp_path: Path, monkeypatch):
+        allowed, outside = tmp_path / "allowed", tmp_path / "outside"
+        allowed.mkdir()
+        outside.mkdir()
+        _winapi.CreateJunction(str(outside), str(allowed / "link"))
+        escape = str(allowed / "link" / "a.std")
+
+        assert is_within_allowed_dirs(str(allowed / "a.std"), [allowed])
+        assert not is_within_allowed_dirs(escape, [allowed])

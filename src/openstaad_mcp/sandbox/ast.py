@@ -84,15 +84,18 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     # ------------------------------------------------------------------
-    # dunder attribute access  (e.g. obj.__class__)
-    # Defence-in-depth: statically reject non-whitelisted attribute access
+    # dunder / private attribute access  (e.g. obj.__class__, obj._com_obj)
+    # Defence in depth: the runtime proxies are the primary boundary.
+    # Also statically reject non-whitelisted attribute access
     # on sandbox-injected modules accessed by their canonical Name.
-    # Runtime enforcement is handled by _ModuleProxy in executor.py.
+    # Runtime enforcement is handled by ModuleProxy.
     # ------------------------------------------------------------------
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr.startswith("__") and node.attr.endswith("__"):
             self._err(node, f"access to dunder attribute '{node.attr}' is not allowed")
-        if node.attr in BLOCKED_ATTRS:
+        elif node.attr.startswith("_"):
+            self._err(node, f"access to private attribute '{node.attr}' is not allowed")
+        elif node.attr in BLOCKED_ATTRS:
             self._err(node, f"access to attribute '{node.attr}' is not allowed")
         if isinstance(node.value, ast.Name) and node.value.id in ALLOWED_MODULE_ATTRS:
             allowed = ALLOWED_MODULE_ATTRS[node.value.id]
@@ -120,9 +123,6 @@ class _Visitor(ast.NodeVisitor):
         # Direct call of a blocked name: eval(...)
         if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_BUILTINS:
             self._err(node, f"call to '{node.func.id}()' is not allowed")
-        # Block str.format() and str.format_map() to prevent runtime dunder traversal
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ("format", "format_map"):
-            self._err(node, f"'{node.func.attr}()' calls are not allowed in the sandbox")
         self.generic_visit(node)
 
     # ------------------------------------------------------------------

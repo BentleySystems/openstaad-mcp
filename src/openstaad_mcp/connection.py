@@ -211,6 +211,7 @@ def connect_and_run(
         try:
             pythoncom.CoInitialize()
             try:
+                # ast-grep-ignore: import-inside-def
                 from openstaadpy import os_analytical  # type: ignore[import-untyped]
 
                 staad = os_analytical.connect(file_path)

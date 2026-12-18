@@ -12,19 +12,27 @@ Wraps pywin32 CDispatch objects to block access to internal attributes
 A per-method rule in :data:`COM_METHOD_RULES` gives the
 strict treatment (argument position, extension allowlist, or an outright deny), and
 *every* string argument of *every* call additionally goes through
-:func:`_scan_string_args`.
+:func:`_scan_string_args`. Both tiers confine file paths to the configured allowed
+directories, and reject every path when none are configured.
+
+Exceptions leaving a proxy are detached (see :func:`_detach_errors`), so native objects
+carried by an exception (``AttributeError.obj``, ``args``, product attributes) never reach
+sandbox code.
 """
 
 from __future__ import annotations
 
+import builtins
+import functools
 import ntpath
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, ParamSpec, TypeVar
 
-# UNC path patterns for detecting NTLM relay attempts in any string argument.
-# Covers: \\server\share  //server/share  \\?\UNC\server\share
-_UNC_RE = re.compile(r"^(?:\\\\|//|\\\\\?\\UNC\\)", re.ASCII | re.IGNORECASE)
+from openstaad_mcp.file_io.path_validator import is_network_or_device_path, is_within_allowed_dirs
+from openstaad_mcp.sandbox.const import ALLOWED_BUILTIN_EXCEPTIONS
 
 # Strings shaped like a filesystem root: "C:\...", "C:/...", "\..." or "/...".
 # Deliberately narrow, so ordinary STAAD arguments (unit strings such as "kN/m2",
@@ -38,6 +46,51 @@ _ENV_VAR_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_()]*%", re.ASCII)
 _SHORT_NAME_RE = re.compile(r"~\d", re.ASCII)
 
 _SEPARATOR_RE = re.compile(r"[\\/]")
+
+
+# ---------------------------------------------------------------------------
+# Exception boundary
+# ---------------------------------------------------------------------------
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+_PASSTHROUGH_TYPES = frozenset({str, bytes, int, float, complex, bool, type(None)})
+# Their constructors need more than a message; copies use the `UnicodeError` base.
+_NEEDS_EXTRA_ARGUMENTS = frozenset({"UnicodeDecodeError", "UnicodeEncodeError", "UnicodeTranslateError"})
+_DETACHED_TYPES = frozenset(getattr(builtins, name) for name in ALLOWED_BUILTIN_EXCEPTIONS - _NEEDS_EXTRA_ARGUMENTS)
+
+
+def _detach_errors(method: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Let only new builtin exceptions with plain arguments leave a proxy method."""
+
+    @functools.wraps(method)
+    def detached(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return method(*args, **kwargs)
+        except Exception as exc:
+            error = _detached_copy(exc)
+        # Raised outside the handler, so `__context__` does not keep the native exception.
+        raise error
+
+    return detached
+
+
+def _detached_copy(exc: Exception) -> Exception:
+    """Return a fresh builtin exception that holds no reference to *exc* or its arguments."""
+    kind = next(base for base in type(exc).__mro__ if base in _DETACHED_TYPES)
+    if kind is not type(exc):
+        return kind(f"{type(exc).__name__}: {_message(exc)}")
+    if all(type(arg) in _PASSTHROUGH_TYPES for arg in exc.args):
+        return kind(*exc.args)
+    return kind(_message(exc))
+
+
+def _message(exc: Exception) -> str:
+    try:
+        return str(exc)
+    except Exception:
+        return "<unprintable message>"
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +118,9 @@ class _Arg:
 class _NullRule:
     """Rule for methods with no declared path argument; the generic scan still applies."""
 
-    def validate(self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> None:
+    def validate(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str, allowed_dirs: Sequence[Path]
+    ) -> None:
         """Accept any arguments."""
 
 
@@ -75,7 +130,9 @@ class _DenyRule:
 
     reason: str
 
-    def validate(self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> None:
+    def validate(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str, allowed_dirs: Sequence[Path]
+    ) -> None:
         """Always raise :class:`AttributeError`."""
         raise AttributeError(f"'{method_name}' is not allowed in the sandbox: {self.reason}")
 
@@ -88,14 +145,18 @@ class _PathRule:
     allowed_extensions: frozenset[str]
     optional: bool = False
 
-    def validate(self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> None:
+    def validate(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str, allowed_dirs: Sequence[Path]
+    ) -> None:
         """Extract the path argument and run :func:`validate_file_path`."""
         path = self.arg.resolve(args, kwargs)
         if self.optional and (path is _MISSING or path is None):
             return
         if path is _MISSING:
             raise ValueError(f"'{method_name}' requires a file path argument '{self.arg.name}'")
-        validate_file_path(path, allowed_extensions=self.allowed_extensions, method_name=method_name)
+        validate_file_path(
+            path, allowed_extensions=self.allowed_extensions, method_name=method_name, allowed_dirs=allowed_dirs
+        )
 
 
 @dataclass(frozen=True)
@@ -115,7 +176,9 @@ class _CompositePathRule:
     format_arg: _Arg
     format_extension_map: dict[int, frozenset[str]]
 
-    def validate(self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> None:
+    def validate(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str, allowed_dirs: Sequence[Path]
+    ) -> None:
         """Join directory + filename and run :func:`validate_file_path`."""
         dir_part = self.directory.resolve(args, kwargs)
         name_part = self.filename.resolve(args, kwargs)
@@ -128,6 +191,7 @@ class _CompositePathRule:
             ntpath.join(dir_part, name_part),
             allowed_extensions=self._expected_extensions(args, kwargs),
             method_name=method_name,
+            allowed_dirs=allowed_dirs,
             extension_optional=True,
         )
 
@@ -197,8 +261,8 @@ def _reject_escape_primitives(value: str, method_name: str) -> None:
     if "\x00" in value:
         raise ValueError(f"Null bytes are not allowed (blocked in '{method_name}')")
 
-    if _UNC_RE.match(value):
-        raise ValueError(f"UNC paths are not allowed (blocked in '{method_name}')")
+    if is_network_or_device_path(value):
+        raise ValueError(f"UNC or device paths are not allowed (blocked in '{method_name}')")
 
     segments = _SEPARATOR_RE.split(value)
     if ".." in segments:
@@ -226,8 +290,19 @@ def _reject_protected_directory(tail: str, method_name: str) -> None:
         raise ValueError(f"'{method_name}' cannot access files in a protected system directory")
 
 
-def _validate_path_core(path: str, method_name: str) -> str:
-    """Validate the shape of *path* and return it normalised.
+def _reject_outside_allowed_dirs(path: str, method_name: str, allowed_dirs: Sequence[Path]) -> None:
+    if not allowed_dirs:
+        raise ValueError(
+            f"'{method_name}' cannot access files: no allowed directories are configured. "
+            "Ask the user to configure allowed directories (MCP roots or --allowed-dirs)."
+        )
+    if not is_within_allowed_dirs(path, allowed_dirs):
+        dirs = ", ".join(str(d) for d in allowed_dirs)
+        raise ValueError(f"'{method_name}' cannot access '{path}': it is outside the allowed directories: {dirs}")
+
+
+def _validate_path_core(path: str, method_name: str, allowed_dirs: Sequence[Path]) -> str:
+    """Validate the shape and location of *path* and return it normalised.
 
     Uses ``ntpath`` rather than ``os.path`` so the rules stay identical on the Windows target
     and on whichever platform the unit tests happen to run on.
@@ -237,6 +312,7 @@ def _validate_path_core(path: str, method_name: str) -> str:
     2. Must contain no escape primitives (null byte, UNC, ``..``, ``%VAR%``, 8.3 short name).
     3. Must be absolute, with a drive letter.
     4. Must not target a protected OS directory.
+    5. Must lie inside one of *allowed_dirs* (fails closed when there are none).
     """
     if not isinstance(path, str) or not path.strip():
         raise ValueError(f"'{method_name}' requires a non-empty file path string")
@@ -254,6 +330,7 @@ def _validate_path_core(path: str, method_name: str) -> str:
         raise ValueError(f"'{method_name}' requires an absolute file path, got relative path")
 
     _reject_protected_directory(tail, method_name)
+    _reject_outside_allowed_dirs(normalized, method_name, allowed_dirs)
     return normalized
 
 
@@ -262,14 +339,15 @@ def validate_file_path(
     *,
     allowed_extensions: frozenset[str],
     method_name: str,
+    allowed_dirs: Sequence[Path],
     extension_optional: bool = False,
 ) -> None:
-    """Raise :class:`ValueError` if *path* is unsafe, or does not carry an allowed extension.
+    """Raise :class:`ValueError` if *path* is unsafe, outside *allowed_dirs*, or has a disallowed extension.
 
     *extension_optional* permits a path with no extension at all, for COM methods that append
     their own.
     """
-    normalized = _validate_path_core(path, method_name)
+    normalized = _validate_path_core(path, method_name, allowed_dirs)
 
     _, ext = ntpath.splitext(normalized)
     if not (extension_optional and ext == "") and ext.lower() not in allowed_extensions:
@@ -277,7 +355,7 @@ def validate_file_path(
         raise ValueError(f"'{method_name}' only allows files with extensions: {allowed}; got '{ext}'")
 
 
-def _validate_untyped_arg(value: str, method_name: str) -> None:
+def _validate_untyped_arg(value: str, method_name: str, allowed_dirs: Sequence[Path]) -> None:
     """Deny-by-default check for a string argument that no explicit rule covers.
 
     The full path validation only runs on strings shaped like a filesystem root; the extension
@@ -285,14 +363,16 @@ def _validate_untyped_arg(value: str, method_name: str) -> None:
     """
     _reject_escape_primitives(value, method_name)
     if _PATH_SHAPE_RE.match(value):
-        _validate_path_core(value, method_name)
+        _validate_path_core(value, method_name, allowed_dirs)
 
 
-def _scan_string_args(args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str) -> None:
+def _scan_string_args(
+    args: tuple[Any, ...], kwargs: dict[str, Any], method_name: str, allowed_dirs: Sequence[Path]
+) -> None:
     """Run :func:`_validate_untyped_arg` over every string argument of a COM call."""
     for value in (*args, *kwargs.values()):
         if isinstance(value, str):
-            _validate_untyped_arg(value, method_name)
+            _validate_untyped_arg(value, method_name, allowed_dirs)
 
 
 class COMProxy:
@@ -302,32 +382,33 @@ class COMProxy:
     - Single-underscore pywin32 internals (_oleobj_, _ApplyTypes_, etc.)
     - Dunder attributes (__class__, __init__, etc.)
     - Unsafe arguments on every COM method call (see :func:`_scan_string_args`)
+    - Native objects carried by exceptions (see :func:`_detach_errors`)
 
     Recursively wraps returned OpenSTAAD sub-objects so that sub-APIs
-    (e.g. staad.Geometry, staad.View) are also protected.
+    (e.g. staad.Geometry, staad.View) are also protected, with the same *allowed_dirs*.
     """
 
-    __slots__ = ("_com_obj",)
+    __slots__ = ("_allowed_dirs", "_com_obj")
 
-    def __init__(self, com_obj: Any) -> None:
+    def __init__(self, com_obj: Any, allowed_dirs: Sequence[Path]) -> None:
         object.__setattr__(self, "_com_obj", com_obj)
+        object.__setattr__(self, "_allowed_dirs", tuple(allowed_dirs))
 
-    def __getattr__(self, name: str) -> Any:
-        # Block dunder attributes
-        if name.startswith("__") and name.endswith("__"):
-            raise AttributeError(f"access to '{name}' is not allowed on COM objects in the sandbox")
-        # Block pywin32 internal attributes (single underscore prefix)
+    @_detach_errors
+    def __getattribute__(self, name: str) -> Any:
+        # Intercept normal lookup too: __getattr__ cannot protect populated slots.
         if name.startswith("_"):
             raise AttributeError(f"access to '{name}' is not allowed on COM objects in the sandbox")
 
         obj = object.__getattribute__(self, "_com_obj")
+        allowed_dirs = object.__getattribute__(self, "_allowed_dirs")
         value = getattr(obj, name)
 
         # Wrap callable results to intercept path arguments
         if callable(value):
-            return _MethodWrapper(value, name, COM_METHOD_RULES.get(name, _NULL_RULE))
+            return _MethodWrapper(value, name, COM_METHOD_RULES.get(name, _NULL_RULE), allowed_dirs)
 
-        return _maybe_wrap(value)
+        return _maybe_wrap(value, allowed_dirs)
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("cannot set attributes on COM objects in the sandbox")
@@ -346,43 +427,58 @@ class _MethodWrapper:
     error), followed by the deny-by-default scan of every string argument.
     """
 
-    __slots__ = ("_method", "_name", "_rule")
+    __slots__ = ("_allowed_dirs", "_method", "_name", "_rule")
 
-    def __init__(self, method: Any, name: str, rule: _MethodRule) -> None:
+    def __init__(self, method: Any, name: str, rule: _MethodRule, allowed_dirs: tuple[Path, ...]) -> None:
         object.__setattr__(self, "_method", method)
         object.__setattr__(self, "_name", name)
         object.__setattr__(self, "_rule", rule)
+        object.__setattr__(self, "_allowed_dirs", allowed_dirs)
 
+    @_detach_errors
+    def __getattribute__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(f"access to '{name}' is not allowed on COM methods in the sandbox")
+        return object.__getattribute__(self, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("cannot set attributes on COM methods in the sandbox")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("cannot delete attributes on COM methods in the sandbox")
+
+    @_detach_errors
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         name = object.__getattribute__(self, "_name")
         rule: _MethodRule = object.__getattribute__(self, "_rule")
+        allowed_dirs = object.__getattribute__(self, "_allowed_dirs")
 
-        rule.validate(args, kwargs, name)
-        _scan_string_args(args, kwargs, name)
+        rule.validate(args, kwargs, name, allowed_dirs)
+        _scan_string_args(args, kwargs, name, allowed_dirs)
 
         method = object.__getattribute__(self, "_method")
         result = method(*args, **kwargs)
-        return _maybe_wrap(result)
+        return _maybe_wrap(result, allowed_dirs)
 
     def __repr__(self) -> str:
         name = object.__getattribute__(self, "_name")
         return f"<sandbox COM method '{name}'>"
 
 
-def _maybe_wrap(value: Any) -> Any:
+def _maybe_wrap(value: Any, allowed_dirs: tuple[Path, ...]) -> Any:
     """Recursively proxy opaque values while preserving data returned by OpenSTAAD."""
     if isinstance(value, COMProxy):
         return value
     if value is None or isinstance(value, (bool, int, float, complex, str, bytes)):
         return value
     if isinstance(value, list):
-        return [_maybe_wrap(item) for item in value]
+        return [_maybe_wrap(item, allowed_dirs) for item in value]
     if isinstance(value, tuple):
-        return tuple(_maybe_wrap(item) for item in value)
+        return tuple(_maybe_wrap(item, allowed_dirs) for item in value)
     if isinstance(value, dict):
-        return {_maybe_wrap(key): _maybe_wrap(item) for key, item in value.items()}
+        return {_maybe_wrap(key, allowed_dirs): _maybe_wrap(item, allowed_dirs) for key, item in value.items()}
     if isinstance(value, set):
-        return {_maybe_wrap(item) for item in value}
+        return {_maybe_wrap(item, allowed_dirs) for item in value}
     if isinstance(value, frozenset):
-        return frozenset(_maybe_wrap(item) for item in value)
-    return COMProxy(value)
+        return frozenset(_maybe_wrap(item, allowed_dirs) for item in value)
+    return COMProxy(value, allowed_dirs)
